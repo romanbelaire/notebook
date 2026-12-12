@@ -96,6 +96,23 @@ class EventLog:
         self.append(event)
         return event
 
+    def _rows_to_events(self, rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            out.append(
+                {
+                    "event_id": r["event_id"],
+                    "ts": r["ts"],
+                    "session_id": r["session_id"],
+                    "step_id": r["step_id"],
+                    "event_type": r["event_type"],
+                    "schema_version": r["schema_version"],
+                    "payload": json.loads(r["payload"]),
+                    "policy": json.loads(r["policy"]),
+                }
+            )
+        return out
+
     def list_for_session(self, session_id: str, limit: int = 500) -> list[dict[str, Any]]:
         conn = self._conn()
         try:
@@ -109,21 +126,47 @@ class EventLog:
                 """,
                 (session_id, limit),
             ).fetchall()
-            out: list[dict[str, Any]] = []
-            for r in rows:
-                out.append(
-                    {
-                        "event_id": r["event_id"],
-                        "ts": r["ts"],
-                        "session_id": r["session_id"],
-                        "step_id": r["step_id"],
-                        "event_type": r["event_type"],
-                        "schema_version": r["schema_version"],
-                        "payload": json.loads(r["payload"]),
-                        "policy": json.loads(r["policy"]),
-                    }
-                )
-            return out
+            return self._rows_to_events(rows)
+        finally:
+            conn.close()
+
+    def list_window(
+        self,
+        *,
+        ts_min: float | None = None,
+        ts_max: float | None = None,
+        session_id: str | None = None,
+        limit: int = 100_000,
+    ) -> list[dict[str, Any]]:
+        """Replay window for overnight train. Ordered by ts ASC. Fail loud on bad bounds."""
+        if limit < 1:
+            raise ValueError(f"limit must be >= 1, got {limit}")
+        if ts_min is not None and ts_max is not None and ts_min > ts_max:
+            raise ValueError(f"ts_min ({ts_min}) > ts_max ({ts_max})")
+        clauses: list[str] = []
+        params: list[Any] = []
+        if ts_min is not None:
+            clauses.append("ts >= ?")
+            params.append(ts_min)
+        if ts_max is not None:
+            clauses.append("ts <= ?")
+            params.append(ts_max)
+        if session_id is not None:
+            clauses.append("session_id = ?")
+            params.append(session_id)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        sql = f"""
+            SELECT event_id, ts, session_id, step_id, event_type, schema_version, payload, policy
+            FROM harness_events
+            {where}
+            ORDER BY ts ASC
+            LIMIT ?
+        """
+        params.append(limit)
+        conn = self._conn()
+        try:
+            rows = conn.execute(sql, params).fetchall()
+            return self._rows_to_events(rows)
         finally:
             conn.close()
 
