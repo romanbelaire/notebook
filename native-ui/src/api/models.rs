@@ -380,6 +380,53 @@ pub struct GraphSendResponse {
     pub token_count: u32,
 }
 
+/// Flat harness task_start body (POST /harness/task/start).
+#[derive(Debug, Clone, Serialize)]
+pub struct HarnessTaskStartRequest {
+    pub graph_id: String,
+    pub current_leaf_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+/// Flat harness task_stop body (POST /harness/task/stop).
+#[derive(Debug, Clone, Serialize)]
+pub struct HarnessTaskStopRequest {
+    pub graph_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reward: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct HarnessOpenTask {
+    pub task_id: String,
+    pub graph_id: String,
+    pub current_leaf_id: String,
+    pub started_at: f64,
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct HarnessTaskStopResponse {
+    pub task_id: String,
+    pub graph_id: String,
+    #[serde(default)]
+    pub reward: Option<f64>,
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct GraphListResponse {
     pub graph_ids: Vec<String>,

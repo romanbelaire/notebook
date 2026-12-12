@@ -525,6 +525,22 @@ class GraphSendRequest(BaseModel):
     mentions: List[GraphMention] = Field(default_factory=list)
 
 
+class HarnessTaskStartRequest(BaseModel):
+    graph_id: str
+    current_leaf_id: str
+    task_id: Optional[str] = None
+    label: Optional[str] = None
+    session_id: Optional[str] = None
+
+
+class HarnessTaskStopRequest(BaseModel):
+    graph_id: str
+    task_id: Optional[str] = None
+    reward: Optional[float] = None
+    label: Optional[str] = None
+    session_id: Optional[str] = None
+
+
 # ---------------------------------------------------------------------------
 # Routes – ordered roughly by frequency of expected access.
 # ---------------------------------------------------------------------------
@@ -935,6 +951,8 @@ def graph_send(graph_id: str, payload: GraphSendRequest):
             retrieval=retrieval,
             system_prompt=payload.system_prompt,
             mentions=mention_dicts or None,
+            session_id=graph_id,
+            harness_rank=True,
         )
     except TokenLimitExceeded as exc:
         logger.warning("graph_send: token limit exceeded count=%s limit=%s", exc.count, exc.limit)
@@ -955,6 +973,80 @@ def graph_send(graph_id: str, payload: GraphSendRequest):
         "contexts": contexts,
         "citations": citations,
     }
+
+
+# ---------------------------------------------------------------------------
+# Smart Harness — flat task marks + event log inspect
+# ---------------------------------------------------------------------------
+
+
+@app.post("/harness/task/start")
+def harness_task_start(payload: HarnessTaskStartRequest):
+    """Flat task_start bound to graph_id + current_leaf_id. One open task per graph."""
+    from app.harness.marks import get_task_mark_store
+
+    try:
+        graph, _state = constellar_load_graph(payload.graph_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if payload.current_leaf_id not in graph.shards:
+        raise HTTPException(
+            status_code=400,
+            detail=f"current_leaf_id not in graph: {payload.current_leaf_id}",
+        )
+    store = get_task_mark_store()
+    try:
+        task = store.task_start(
+            payload.graph_id,
+            payload.current_leaf_id,
+            task_id=payload.task_id,
+            label=payload.label,
+            session_id=payload.session_id or payload.graph_id,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return store.to_public(task)
+
+
+@app.post("/harness/task/stop")
+def harness_task_stop(payload: HarnessTaskStopRequest):
+    """Flat task_stop; reward/label covers intervening (s,a) trace."""
+    from app.harness.marks import get_task_mark_store
+
+    store = get_task_mark_store()
+    try:
+        result = store.task_stop(
+            payload.graph_id,
+            task_id=payload.task_id,
+            reward=payload.reward,
+            label=payload.label,
+            session_id=payload.session_id or payload.graph_id,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return result
+
+
+@app.get("/harness/task/open")
+def harness_task_open(graph_id: str):
+    """Return the open task for a graph, or null."""
+    from app.harness.marks import get_task_mark_store
+
+    store = get_task_mark_store()
+    task = store.open_task(graph_id)
+    if task is None:
+        return {"open": None}
+    return {"open": store.to_public(task)}
+
+
+@app.get("/harness/events")
+def harness_events(session_id: str, limit: int = 500):
+    """List harness events for a session (usually graph_id). Separate from KG/snapshots."""
+    from app.harness.event_log import get_event_log
+
+    if limit < 1:
+        raise HTTPException(status_code=400, detail="limit must be >= 1")
+    return {"events": get_event_log().list_for_session(session_id, limit=limit)}
 
 
 # ---------------------------------------------------------------------------
