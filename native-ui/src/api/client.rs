@@ -728,5 +728,35 @@ impl ApiClient {
         }
         Ok(())
     }
+
+    /// Flat harness task_start (Smart Harness episode mark).
+    pub async fn harness_task_start(
+        &self,
+        request: &crate::api::models::HarnessTaskStartRequest,
+    ) -> Result<crate::api::models::HarnessOpenTask> {
+        let url = format!("{}/harness/task/start", self.base_url);
+        let response = self.client.post(&url).json(request).send().await?;
+        let status = response.status();
+        if !status.is_success() {
+            let error_text = response.text().await.unwrap_or_else(|_| "Unknown error".to_string());
+            anyhow::bail!("API error {}: {}", status, error_text);
+        }
+        Ok(response.json().await?)
+    }
+
+    /// Flat harness task_stop (reward/label over intervening steps).
+    pub async fn harness_task_stop(
+        &self,
+        request: &crate::api::models::HarnessTaskStopRequest,
+    ) -> Result<crate::api::models::HarnessTaskStopResponse> {
+        let url = format!("{}/harness/task/stop", self.base_url);
+        let response = self.client.post(&url).json(request).send().await?;
+        let status = response.status();
+        if !status.is_success() {
+            let error_text = response.text().await.unwrap_or_else(|_| "Unknown error".to_string());
+            anyhow::bail!("API error {}: {}", status, error_text);
+        }
+        Ok(response.json().await?)
+    }
 }
 

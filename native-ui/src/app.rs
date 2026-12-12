@@ -205,6 +205,10 @@ pub struct App {
     pub debug_text_pipeline: bool,
     /// When true (e.g. `NOTEBOOK_DEBUG_TEXT_FORCE_FULL_MAIN_BLIT=1`), MainContent text blits use a full-frame scissor (diagnostic: if text appears, scissor/atlas sampling was wrong).
     pub debug_text_pipeline_force_full_main_blit: bool,
+    /// Open Smart Harness task for the current graph (task_id), if any.
+    pub open_harness_task_id: Option<String>,
+    harness_task_receiver: mpsc::Receiver<Result<(String, Option<String>), String>>,
+    harness_task_sender: mpsc::Sender<Result<(String, Option<String>), String>>,
 }
 
 /// Max movement (screen px) from press to release to count as a click (focus shard) rather than a drag (pan only).
@@ -530,6 +534,7 @@ impl App {
         let (note_content_sender, note_content_receiver) = mpsc::channel();
         let (graph_loaded_sender, graph_loaded_receiver) = mpsc::channel();
         let (graph_send_sender, graph_send_receiver) = mpsc::channel();
+        let (harness_task_sender, harness_task_receiver) = mpsc::channel();
         let pending_initial_graph_load = chat_state.current_conversation_id.as_ref().and_then(|cid| {
             chat_state.conversations.iter().find(|c| c.id == *cid).and_then(|c| c.graph_id.clone())
         });
@@ -550,6 +555,11 @@ impl App {
             registry.register(ModifiersState::CONTROL, KeyCode::KeyB, "Toggle sidebar (Win/Linux)".to_string());
             registry.register(ModifiersState::SUPER, KeyCode::Enter, "Send message (Mac)".to_string());
             registry.register(ModifiersState::CONTROL, KeyCode::Enter, "Send message (Win/Linux)".to_string());
+            registry.register(
+                ModifiersState::CONTROL.union(ModifiersState::SHIFT),
+                KeyCode::KeyT,
+                "Toggle harness task mark".to_string(),
+            );
             let slate_stash_shortcut_id = registry.register(
                 ModifiersState::CONTROL.union(ModifiersState::ALT),
                 KeyCode::KeyV,
@@ -675,6 +685,9 @@ impl App {
             debug_text_pipeline_force_full_main_blit: notebook_env_flag(
                 "NOTEBOOK_DEBUG_TEXT_FORCE_FULL_MAIN_BLIT",
             ),
+            open_harness_task_id: None,
+            harness_task_receiver,
+            harness_task_sender,
             // Build component tree
             root: {
                 use crate::ui::components::{Root, HeaderComponent, SidebarComponent, SidebarContentComponent, ChatComponent, LibraryComponent, DataComponent, SettingsComponent, NotepadComponent};
@@ -4698,6 +4711,54 @@ impl App {
                         }
                     }
                 }
+                KeyCode::KeyT => {
+                    // Ctrl+Shift+T: toggle flat harness task_start / task_stop for current graph leaf
+                    let ctrl = self.modifiers.contains(ModifiersState::CONTROL)
+                        || self.modifiers.contains(ModifiersState::SUPER);
+                    let shift = self.modifiers.contains(ModifiersState::SHIFT);
+                    if ctrl && shift {
+                        let Some(graph_id) = self.graph_state.graph_id.clone() else {
+                            self.show_error_toast("No graph loaded for task mark".to_string());
+                            return;
+                        };
+                        let Some(leaf_id) = self.graph_state.current_leaf_id.clone() else {
+                            self.show_error_toast("No current leaf for task mark".to_string());
+                            return;
+                        };
+                        let base_url = self.api_client.base_url.clone();
+                        let sender = self.harness_task_sender.clone();
+                        let open_id = self.open_harness_task_id.clone();
+                        tokio::spawn(async move {
+                            let api_client = crate::api::ApiClient::new(base_url);
+                            let result = if let Some(task_id) = open_id {
+                                api_client
+                                    .harness_task_stop(&crate::api::models::HarnessTaskStopRequest {
+                                        graph_id: graph_id.clone(),
+                                        task_id: Some(task_id),
+                                        reward: None,
+                                        label: None,
+                                        session_id: Some(graph_id.clone()),
+                                    })
+                                    .await
+                                    .map(|_| (graph_id, None))
+                                    .map_err(|e| e.to_string())
+                            } else {
+                                api_client
+                                    .harness_task_start(&crate::api::models::HarnessTaskStartRequest {
+                                        graph_id: graph_id.clone(),
+                                        current_leaf_id: leaf_id,
+                                        task_id: None,
+                                        label: None,
+                                        session_id: Some(graph_id.clone()),
+                                    })
+                                    .await
+                                    .map(|t| (t.graph_id, Some(t.task_id)))
+                                    .map_err(|e| e.to_string())
+                            };
+                            let _ = sender.send(result);
+                        });
+                    }
+                }
                 KeyCode::Escape => {
                     // Handle escape key for all modals
                     if self.system_prompts_modal.is_open {
@@ -8315,6 +8376,19 @@ impl App {
     }
 
     pub fn check_graph_send_responses(&mut self) {
+        while let Ok(result) = self.harness_task_receiver.try_recv() {
+            match result {
+                Ok((_graph_id, task_id)) => {
+                    self.open_harness_task_id = task_id.clone();
+                    if let Some(tid) = task_id {
+                        self.show_success_toast(format!("Harness task started ({})", &tid[..8.min(tid.len())]));
+                    } else {
+                        self.show_success_toast("Harness task stopped".to_string());
+                    }
+                }
+                Err(e) => self.show_error_toast(format!("Harness task mark failed: {}", e)),
+            }
+        }
         while let Ok(result) = self.graph_send_receiver.try_recv() {
             self.is_sending_message = false;
             if let Some(ref mut chat) = self.chat_window {

@@ -1,8 +1,12 @@
-"""Graph-based send flow: compile -> (optional RAG) -> token check -> complete -> persist one turn shard -> snapshot."""
+"""Graph-based send flow: compile -> (optional RAG) -> token check -> complete -> persist one turn shard -> snapshot.
+
+Smart Harness hooks: event log + optional critic rank before pack (soft shortlist).
+"""
 
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 import uuid
@@ -13,7 +17,12 @@ from app.constellar.compiler import compile
 from app.constellar.models import ActiveState, ConversationGraph, Shard
 from app.constellar.storage import append_snapshot, load_graph, save_graph
 from app.constellar.tokens import count_tokens
+from app.harness.critic import get_critic, heuristic_shortlist
+from app.harness.event_log import get_event_log
+from app.harness.schema import PolicyMeta
 from app.metadata_db import get_chunk_texts_for_paper, get_connection
+
+_harness_log = logging.getLogger("harness.send")
 
 GRAPH_MENTION_MAX_SHARDS = 8
 GRAPH_MENTION_MAX_CHARS = 12_000
@@ -169,13 +178,39 @@ def send(
     retrieval: Callable[[str, int], list[tuple[str, dict]]] | None = None,
     system_prompt: str | None = None,
     mentions: list[dict[str, Any]] | None = None,
+    session_id: str | None = None,
+    harness_rank: bool = True,
 ) -> tuple[str, str, int, list[str], list[dict]]:
     """
     Compile, optionally augment with RAG context, check tokens, complete, persist one turn shard, log snapshot.
     Returns (response_text, new_leaf_id, token_count, contexts, citations). Raises TokenLimitExceeded if over limit.
+
+    Emits harness events (env_state, harness_element, candidates, critic_score, context_pack, llm I/O).
+    When harness_rank=True, soft-ranks packing variants before final pack (does not hard-gate).
     """
+    session = session_id or graph_id
+    step_id = uuid.uuid4().hex
+    elog = get_event_log()
+    policy = PolicyMeta(critic_ckpt=None, heuristic=True)
+
     graph, state = load_graph(graph_id)
     messages, compiled_shard_ids = compile(graph, current_leaf_id, user_draft)
+
+    elog.emit(
+        "env_state",
+        session_id=session,
+        step_id=step_id,
+        payload={
+            "graph_id": graph_id,
+            "current_leaf_id": current_leaf_id,
+            "user_draft": user_draft,
+            "compiled_shard_ids": compiled_shard_ids,
+            "provider": provider,
+            "model_id": model_id,
+            "openai_model": openai_model,
+        },
+        policy=policy,
+    )
 
     if system_prompt and system_prompt.strip():
         extra = system_prompt.strip()
@@ -186,11 +221,33 @@ def send(
             }
         else:
             messages.insert(0, {"role": "system", "content": extra})
+        elog.emit(
+            "harness_element",
+            session_id=session,
+            step_id=step_id,
+            payload={"kind": "system_prompt", "chars": len(extra)},
+            policy=policy,
+        )
 
     contexts: list[str] = []
     citations: list[dict] = []
     mention_blocks = _resolve_mention_blocks(mentions)
     mention_prefix = "\n\n".join(mention_blocks) if mention_blocks else ""
+    mention_kinds = [m["kind"] for m in mentions] if mentions else []
+
+    if mention_prefix:
+        elog.emit(
+            "harness_element",
+            session_id=session,
+            step_id=step_id,
+            payload={
+                "kind": "mentions",
+                "mention_kinds": mention_kinds,
+                "block_count": len(mention_blocks),
+                "chars": len(mention_prefix),
+            },
+            policy=policy,
+        )
 
     if mention_prefix and messages and messages[-1].get("role") == "user":
         messages[-1] = {
@@ -208,6 +265,17 @@ def send(
         for text, meta in retrieved:
             contexts.append(text)
             citations.append(meta)
+        elog.emit(
+            "harness_element",
+            session_id=session,
+            step_id=step_id,
+            payload={
+                "kind": "retrieval",
+                "n_retrieved": len(contexts),
+                "sources": [c.get("source") for c in citations],
+            },
+            policy=policy,
+        )
         if contexts:
             context_block = "\n---\n".join(contexts)
             # Augment last message (user draft) with RAG context
@@ -217,9 +285,95 @@ def send(
                     "content": f"Context:\n{context_block}\n\n{messages[-1]['content']}",
                 }
 
+    # Soft critic rank of packing variants (path / retrieval / mentions). Low-risk:
+    # does not strip packed context; logs scores + which variant ranks top.
+    ranked_pack: dict[str, Any] | None = None
+    if harness_rank:
+        candidates = heuristic_shortlist(
+            compiled_shard_ids=compiled_shard_ids,
+            n_retrieved=len(contexts),
+            mention_kinds=mention_kinds,
+            leaf_id=current_leaf_id,
+        )
+        for cand in candidates:
+            elog.emit(
+                "tool_set_candidate",
+                session_id=session,
+                step_id=step_id,
+                payload=cand.to_dict(),
+                policy=policy,
+            )
+        state_text = user_draft
+        if mention_prefix:
+            state_text = f"{state_text}\n{mention_prefix}"
+        if contexts:
+            state_text = f"{state_text}\n" + "\n".join(contexts[:2])
+        critic = get_critic()
+        scores = critic.rank(state_text, candidates)
+        for sc in scores:
+            elog.emit(
+                "critic_score",
+                session_id=session,
+                step_id=step_id,
+                payload=sc.to_dict(),
+                policy=PolicyMeta(
+                    critic_ckpt=critic.checkpoint_path,
+                    heuristic=critic.cold_start,
+                ),
+            )
+        top = scores[0]
+        ranked_pack = {
+            "top_set_id": top.set_id,
+            "top_v": top.v,
+            "cold_start": top.cold_start,
+            "n_candidates": len(scores),
+        }
+        _harness_log.info(
+            "harness rank step_id=%s top=%s v=%.4f cold_start=%s",
+            step_id,
+            top.set_id,
+            top.v,
+            top.cold_start,
+        )
+
+    packed_keys = list(compiled_shard_ids)
+    if contexts:
+        packed_keys.extend(f"rag:{i}" for i in range(len(contexts)))
+    if mention_kinds:
+        packed_keys.extend(f"mention:{k}" for k in mention_kinds)
+    elog.emit(
+        "context_pack",
+        session_id=session,
+        step_id=step_id,
+        payload={
+            "packed_keys": packed_keys,
+            "n_messages": len(messages),
+            "rank": ranked_pack,
+            # Today pack remains path∪retrieval∪mentions; rank is advisory until tools exist.
+            "pack_mode": "compile_retrieve_mentions",
+        },
+        policy=policy,
+    )
+
     token_count = count_tokens(messages, provider, model_id=model_id)
     if token_count > model_token_limit:
         raise TokenLimitExceeded(token_count, model_token_limit)
+
+    elog.emit(
+        "llm_request",
+        session_id=session,
+        step_id=step_id,
+        payload={
+            "provider": provider,
+            "model_id": model_id,
+            "openai_model": openai_model,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "token_count": token_count,
+            "n_messages": len(messages),
+        },
+        policy=policy,
+    )
 
     if provider == "local":
         if rag is None:
@@ -237,6 +391,18 @@ def send(
         model_used = openai_model or "gpt-4o"
     else:
         raise ValueError(f"Unknown provider: {provider}")
+
+    elog.emit(
+        "llm_response",
+        session_id=session,
+        step_id=step_id,
+        payload={
+            "model_used": model_used,
+            "response_chars": len(response),
+            "response": response,
+        },
+        policy=policy,
+    )
 
     new_shard_id = uuid.uuid4().hex
     now = time.time()
