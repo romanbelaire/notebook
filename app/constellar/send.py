@@ -191,7 +191,11 @@ def send(
     session = session_id or graph_id
     step_id = uuid.uuid4().hex
     elog = get_event_log()
-    policy = PolicyMeta(critic_ckpt=None, heuristic=True)
+    _boot_critic = get_critic()
+    policy = PolicyMeta(
+        critic_ckpt=_boot_critic.checkpoint_path,
+        heuristic=_boot_critic.cold_start,
+    )
 
     graph, state = load_graph(graph_id)
     messages, compiled_shard_ids = compile(graph, current_leaf_id, user_draft)
