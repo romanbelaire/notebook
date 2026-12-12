@@ -15,7 +15,7 @@ use crate::app::App;
 use crate::gfx::renderer::Renderer;
 use winit::{
     event::*,
-    event_loop::{EventLoop, ActiveEventLoop},
+    event_loop::{ControlFlow, EventLoop, ActiveEventLoop},
     window::Window,
     application::ApplicationHandler,
     keyboard::PhysicalKey,
@@ -96,9 +96,11 @@ impl ApplicationHandler<WindowControlEvent> for NotebookApp {
                     state.window.request_redraw();
                 }
                 WindowEvent::CursorMoved { position, .. } => {
-                    state.app.on_cursor_moved(position);
+                    let needs_paint = state.app.on_cursor_moved(position);
                     state.window.set_cursor_icon(state.app.desired_cursor_icon);
-                    state.window.request_redraw();
+                    if needs_paint {
+                        state.window.request_redraw();
+                    }
                 }
                 WindowEvent::KeyboardInput { event, .. } => {
                     // Handle keyboard shortcuts and navigation
@@ -217,12 +219,27 @@ impl ApplicationHandler<WindowControlEvent> for NotebookApp {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        // Only request redraw when something is animating (physics, springs, lerps).
-        // When fully idle (e.g. graph at rest), skip redraws to reduce CPU/GPU and fix lag.
+    fn new_events(&mut self, _event_loop: &ActiveEventLoop, cause: StartCause) {
+        if matches!(cause, StartCause::ResumeTimeReached { .. }) {
+            if let Some(state) = &self.state {
+                state.window.request_redraw();
+            }
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Continuous redraw only while animating. Idle: blink caret ~2Hz, else sleep until input.
         if let Some(state) = &self.state {
             if state.app.needs_continuous_redraw() {
                 state.window.request_redraw();
+            } else if state.app.text_caret_focused() {
+                let remaining = (0.5 - state.app.cursor_blink_timer).max(0.05);
+                event_loop.set_control_flow(ControlFlow::WaitUntil(
+                    std::time::Instant::now()
+                        + std::time::Duration::from_millis((remaining * 1000.0) as u64),
+                ));
+            } else {
+                event_loop.set_control_flow(ControlFlow::Wait);
             }
         }
     }
