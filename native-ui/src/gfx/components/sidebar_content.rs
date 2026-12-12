@@ -2,7 +2,6 @@ use crate::gfx::types::{Vertex, Quad};
 use crate::gfx::renderer::Renderer;
 use crate::app::App;
 use glam::{Vec2, Vec4};
-use crate::persistence::DocumentPersistence;
 use crate::ui::style;
 use crate::ui::core::{Rect, container, layout};
 use crate::ui::{Text, TextAlignment};
@@ -60,7 +59,7 @@ pub fn render_sidebar_content(renderer: &mut Renderer, app: &App, _vertices: &mu
     stack.add_section(conversations_section);
     
     // Section 1: Documents
-    let document_count = DocumentPersistence::list_documents().map(|docs| docs.len()).unwrap_or(0);
+    let document_count = app.document_ids.len();
     let mut documents_section = container::Section::new("Documents".to_string(), item_height);
     documents_section.title_height = 40.0;
     documents_section.item_count = document_count;
@@ -653,7 +652,8 @@ fn render_documents_section(
     }
     
     // Render document items with collapsible handle + buttons (same as conversations/insights)
-    if let Ok(document_ids) = DocumentPersistence::list_documents() {
+    {
+        let document_ids = &app.document_ids;
         let handle_size = 24.0;
         let button_icon_size = ITEM_TITLE_FONT_SIZE;
         let button_size = button_icon_size + style::padding::TINY * 2.0;
