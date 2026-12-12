@@ -69,6 +69,7 @@ impl IconRegistry {
         icons.insert("chevron-down".to_string(), include_str!("../../assets/icons/chevron-down.svg"));
         icons.insert("eye-open".to_string(), include_str!("../../assets/icons/eye-open.svg"));
         icons.insert("eye-closed".to_string(), include_str!("../../assets/icons/eye-closed.svg"));
+        icons.insert("mute".to_string(), include_str!("../../assets/icons/mute.svg"));
         icons.insert("folder".to_string(), include_str!("../../assets/icons/folder.svg"));
         icons.insert("folder-yellow".to_string(), include_str!("../../assets/icons/folder-yellow.svg"));
         icons.insert("question".to_string(), include_str!("../../assets/icons/question.svg"));

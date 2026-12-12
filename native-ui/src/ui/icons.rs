@@ -15,6 +15,8 @@ pub mod icon_names {
     pub const CHEVRON_DOWN: &str = "chevron-down";
     pub const EYE_OPEN: &str = "eye-open";
     pub const EYE_CLOSED: &str = "eye-closed";
+    /// Display-only dim (mute). Distinct from eye / Hide-from-pack.
+    pub const MUTE: &str = "mute";
     pub const FOLDER: &str = "folder";
     pub const FOLDER_YELLOW: &str = "folder-yellow";
     pub const QUESTION: &str = "question";

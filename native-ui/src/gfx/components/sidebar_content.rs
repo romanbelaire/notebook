@@ -1113,7 +1113,7 @@ const SETTINGS_ACTIONS: &[(&str, &str)] = &[
     (crate::ui::icons::icon_names::GEAR,   "Reset graph layout"),
     (crate::ui::icons::icon_names::MAGNIFY, "Fit to view"),
     (crate::ui::icons::icon_names::MINIMIZE, "Reset zoom to 100%"),
-    (crate::ui::icons::icon_names::CLOSE,  "Clear muted messages"),
+    (crate::ui::icons::icon_names::CLOSE,  "Clear dimmed messages"),
     (crate::ui::icons::icon_names::CLOSE,  "Collapse all citations"),
 ];
 

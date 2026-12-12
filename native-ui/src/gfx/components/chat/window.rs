@@ -85,19 +85,19 @@ pub fn render_chat_window(renderer: &mut Renderer, app: &App, vertices: &mut Vec
                 // by MainContent + ConstellationText composite order (see COMPOSITE_DRAW_ORDER in renderer).
                 if let Some(ref menu) = app.constellation_context_menu {
                     use crate::app::ConstellationContextMenu;
-                    const MENU_WIDTH: f32 = 180.0;
+                    const MENU_WIDTH: f32 = 220.0;
                     const ITEM_H: f32 = 28.0;
                     const MENU_PAD: f32 = 4.0;
                     let (position, items): (Vec2, &[&str]) = match menu {
                         ConstellationContextMenu::Shard { position, .. } => (
                             *position,
                             &[
-                                "Hide",
+                                "Hide from pack",
                                 "Pin to insights",
                                 "Center",
                                 "Open in modal",
                                 "Copy message",
-                                "Mute",
+                                "Dim only (keeps in pack)",
                             ],
                         ),
                         ConstellationContextMenu::Background { position } => {
@@ -146,6 +146,44 @@ pub fn render_chat_window(renderer: &mut Renderer, app: &App, vertices: &mut Vec
                 // Linear message list (geometry from [`ChatWindow::refresh_linear_message_layout`], run before root render)
                 let messages_start_y = chat.message_list.position.y;
                 let messages_height = chat.message_list.size.y;
+
+                if chat.messages.is_empty() {
+                    let inset = style::empty_state::SIDE_INSET;
+                    let field = &chat.message_list;
+                    let title = "Start a conversation";
+                    let subtitle = "Type below, or press Ctrl+N for a new chat.";
+                    let title_h = style::empty_state::TITLE_FONT * style::font_size::LINE_HEIGHT_RATIO;
+                    let sub_h = style::empty_state::SUBTITLE_FONT * style::font_size::LINE_HEIGHT_RATIO;
+                    let gap = style::empty_state::VERTICAL_GAP;
+                    let block_h = title_h + gap + sub_h;
+                    let block_y = field.position.y + (field.size.y - block_h) * 0.5;
+                    let text_w = (field.size.x - inset * 2.0).max(80.0);
+                    let text_x = field.position.x + inset;
+
+                    renderer.push_parent("chat_empty_state".to_string());
+                    renderer.validate_component("chat_empty_state", Some("chat"), "EmptyState");
+                    let mut title_text = Text::new_for_render(title)
+                        .with_font_size(style::empty_state::TITLE_FONT)
+                        .with_color(style::text::SECONDARY())
+                        .with_alignment(TextAlignment::Center);
+                    title_text.update_layout(
+                        Rect::new(text_x, block_y, text_w, title_h),
+                        None,
+                        None,
+                    );
+                    title_text.render(renderer, app, vertices, None);
+                    let mut subtitle_text = Text::new_for_render(subtitle)
+                        .with_font_size(style::empty_state::SUBTITLE_FONT)
+                        .with_color(style::text::TERTIARY())
+                        .with_alignment(TextAlignment::Center);
+                    subtitle_text.update_layout(
+                        Rect::new(text_x, block_y + title_h + gap, text_w, sub_h),
+                        None,
+                        None,
+                    );
+                    subtitle_text.render(renderer, app, vertices, None);
+                    renderer.pop_parent();
+                }
 
                 for bubble in &chat.linear_message_bubbles_cache {
                     // Skip if bubble is outside visible area
@@ -200,7 +238,7 @@ pub fn render_chat_window(renderer: &mut Renderer, app: &App, vertices: &mut Vec
                             bubble.size.y - style::padding::MEDIUM * 2.0,
                         );
 
-                        let mut muted_text = Text::new_for_render("(Message hidden)")
+                        let mut muted_text = Text::new_for_render("(Dimmed — still in pack)")
                             .with_font_size(style::font_size::SMALL)
                             .with_color(style::text::TERTIARY())
                             .with_alignment(TextAlignment::Left);
@@ -545,13 +583,9 @@ pub fn render_chat_window(renderer: &mut Renderer, app: &App, vertices: &mut Vec
                                 &button_rect,
                                 Vec2::new(button_icon_size, button_icon_size),
                             );
-                            let icon_name = if bubble.is_muted {
-                                icon_names::EYE_OPEN
-                            } else {
-                                icon_names::EYE_CLOSED
-                            };
+                            // Mute/dim is display-only — never reuse Hide (eye) chrome.
                             renderer.queue_icon(
-                                icon_name,
+                                icon_names::MUTE,
                                 icon_pos,
                                 button_icon_size,
                                 button_color,
