@@ -367,7 +367,8 @@ fn constellation_tooltip_text(hit: &crate::ui::chat_window::ChatHit, graph_state
             })
         }),
         ChatHit::ConstellationPinButton(_) => Some("Pin to insights".to_string()),
-        ChatHit::ConstellationHideButton(_) => Some("Hide message".to_string()),
+        ChatHit::ConstellationHideButton(_) => Some("Hide from pack".to_string()),
+        ChatHit::ConstellationMessageHideButton(_, _) => Some("Hide from pack".to_string()),
         ChatHit::ConstellationNoteButton(_) => Some("Add note".to_string()),
         ChatHit::ConstellationAddContextButton(_) => Some("Add context".to_string()),
         ChatHit::ConstellationMoreButton(_) => Some("More actions".to_string()),
@@ -590,6 +591,11 @@ impl App {
                 ModifiersState::CONTROL.union(ModifiersState::SHIFT),
                 KeyCode::KeyT,
                 "Toggle harness task mark".to_string(),
+            );
+            registry.register(
+                ModifiersState::SUPER.union(ModifiersState::SHIFT),
+                KeyCode::KeyT,
+                "Toggle harness task mark (Mac)".to_string(),
             );
             let slate_stash_shortcut_id = registry.register(
                 ModifiersState::CONTROL.union(ModifiersState::ALT),
@@ -1011,7 +1017,7 @@ impl App {
 
                 // Constellation context menu: click on item or outside to close
                 if let Some(menu) = self.constellation_context_menu.take() {
-                    const MENU_INNER_W: f32 = 180.0;
+                    const MENU_INNER_W: f32 = 220.0;
                     const ITEM_H: f32 = 28.0;
                     const MENU_PAD: f32 = 4.0;
                     let (mx, my, menu_w, menu_h, item_count) = self.constellation_context_menu_frame(&menu);
@@ -3625,7 +3631,7 @@ impl App {
     /// Screen rect for the open constellation context menu (`mx`, `my`, `menu_w`, `menu_h`) and item count.
     /// Matches clamp + padding in [`crate::gfx::components::chat::window::render_chat_window`].
     fn constellation_context_menu_frame(&self, menu: &ConstellationContextMenu) -> (f32, f32, f32, f32, usize) {
-        const MENU_INNER_W: f32 = 180.0;
+        const MENU_INNER_W: f32 = 220.0;
         const ITEM_H: f32 = 28.0;
         const MENU_PAD: f32 = 4.0;
         let (position, item_count) = match menu {
@@ -4783,51 +4789,13 @@ impl App {
                     }
                 }
                 KeyCode::KeyT => {
-                    // Ctrl+Shift+T: toggle flat harness task_start / task_stop for current graph leaf
+                    // Fallback if registry miss; primary path is on_shortcut_triggered.
                     let ctrl = self.modifiers.contains(ModifiersState::CONTROL)
                         || self.modifiers.contains(ModifiersState::SUPER);
                     let shift = self.modifiers.contains(ModifiersState::SHIFT);
                     if ctrl && shift {
-                        let Some(graph_id) = self.graph_state.graph_id.clone() else {
-                            self.show_error_toast("No graph loaded for task mark".to_string());
-                            return;
-                        };
-                        let Some(leaf_id) = self.graph_state.current_leaf_id.clone() else {
-                            self.show_error_toast("No current leaf for task mark".to_string());
-                            return;
-                        };
-                        let base_url = self.api_client.base_url.clone();
-                        let sender = self.harness_task_sender.clone();
-                        let open_id = self.open_harness_task_id.clone();
-                        tokio::spawn(async move {
-                            let api_client = crate::api::ApiClient::new(Some(base_url));
-                            let result = if let Some(task_id) = open_id {
-                                api_client
-                                    .harness_task_stop(&crate::api::models::HarnessTaskStopRequest {
-                                        graph_id: graph_id.clone(),
-                                        task_id: Some(task_id),
-                                        reward: None,
-                                        label: None,
-                                        session_id: Some(graph_id.clone()),
-                                    })
-                                    .await
-                                    .map(|_| (graph_id, None))
-                                    .map_err(|e| e.to_string())
-                            } else {
-                                api_client
-                                    .harness_task_start(&crate::api::models::HarnessTaskStartRequest {
-                                        graph_id: graph_id.clone(),
-                                        current_leaf_id: leaf_id,
-                                        task_id: None,
-                                        label: None,
-                                        session_id: Some(graph_id.clone()),
-                                    })
-                                    .await
-                                    .map(|t| (t.graph_id, Some(t.task_id)))
-                                    .map_err(|e| e.to_string())
-                            };
-                            let _ = sender.send(result);
-                        });
+                        self.toggle_harness_task_mark();
+                        return;
                     }
                 }
                 KeyCode::Escape => {
@@ -7976,6 +7944,50 @@ impl App {
         // Shortcuts are triggered on key press (in on_keyboard), not on release.
     }
     
+    /// Ctrl/Cmd+Shift+T: toggle flat harness task_start / task_stop for current graph leaf.
+    fn toggle_harness_task_mark(&mut self) {
+        let Some(graph_id) = self.graph_state.graph_id.clone() else {
+            self.show_error_toast("No graph loaded for task mark".to_string());
+            return;
+        };
+        let Some(leaf_id) = self.graph_state.current_leaf_id.clone() else {
+            self.show_error_toast("No current leaf for task mark".to_string());
+            return;
+        };
+        let base_url = self.api_client.base_url.clone();
+        let sender = self.harness_task_sender.clone();
+        let open_id = self.open_harness_task_id.clone();
+        tokio::spawn(async move {
+            let api_client = crate::api::ApiClient::new(Some(base_url));
+            let result = if let Some(task_id) = open_id {
+                api_client
+                    .harness_task_stop(&crate::api::models::HarnessTaskStopRequest {
+                        graph_id: graph_id.clone(),
+                        task_id: Some(task_id),
+                        reward: None,
+                        label: None,
+                        session_id: Some(graph_id.clone()),
+                    })
+                    .await
+                    .map(|_| (graph_id, None))
+                    .map_err(|e| crate::ui::toast::humanize_api_error(&e.to_string()))
+            } else {
+                api_client
+                    .harness_task_start(&crate::api::models::HarnessTaskStartRequest {
+                        graph_id: graph_id.clone(),
+                        current_leaf_id: leaf_id,
+                        task_id: None,
+                        label: None,
+                        session_id: Some(graph_id.clone()),
+                    })
+                    .await
+                    .map(|t| (t.graph_id, Some(t.task_id)))
+                    .map_err(|e| crate::ui::toast::humanize_api_error(&e.to_string()))
+            };
+            let _ = sender.send(result);
+        });
+    }
+
     /// Handle shortcut triggered
     fn on_shortcut_triggered(&mut self, shortcut_id: crate::ui::shortcuts::ShortcutId) {
         use winit::keyboard::{KeyCode, ModifiersState};
@@ -7992,6 +8004,9 @@ impl App {
         
         if let Some(shortcut) = shortcut {
             match shortcut.key {
+                KeyCode::KeyT => {
+                    self.toggle_harness_task_mark();
+                }
                 KeyCode::KeyN => {
                     // New conversation (works with both SUPER and CONTROL)
                     if shortcut.modifiers.contains(ModifiersState::SUPER) || shortcut.modifiers.contains(ModifiersState::CONTROL) {
@@ -8765,8 +8780,9 @@ impl App {
         }
     }
 
-    /// Show an error toast notification
+    /// Show an error toast notification (humanized + coalesced).
     fn show_error_toast(&mut self, message: String) {
+        let message = crate::ui::toast::humanize_api_error(&message);
         self.toast_manager.show(message, crate::ui::toast::ToastType::Error, self.viewport_size);
     }
 
@@ -8785,7 +8801,7 @@ impl App {
     ///   0 = Reset graph layout
     ///   1 = Fit to view
     ///   2 = Reset zoom to 100%
-    ///   3 = Clear muted messages
+    ///   3 = Clear dimmed messages
     ///   4 = Collapse all citations
     fn dispatch_constellation_settings_action(&mut self, action_idx: usize) {
         match action_idx {
@@ -8815,9 +8831,10 @@ impl App {
                 }
             }
             3 => {
-                // Clear muted messages
+                // Clear dimmed (mute) messages — display-only; does not restore pack visibility
                 if let Some(ref mut chat) = self.chat_window {
                     chat.muted_shard_ids.clear();
+                    chat.muted_messages.clear();
                 }
             }
             4 => {

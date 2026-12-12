@@ -27,6 +27,111 @@ pub struct ToastManager {
     next_id: u64,
 }
 
+/// Collapse raw reqwest / transport dumps into a short HUD line.
+pub fn humanize_api_error(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    let host_hint = extract_url_host(raw);
+
+    if lower.contains("error sending request")
+        || lower.contains("connection refused")
+        || lower.contains("connect error")
+        || lower.contains("tcp connect error")
+        || (lower.contains("reqwest::error") && lower.contains("request"))
+    {
+        return match host_hint {
+            Some(host) => format!("Can't reach API at {host}"),
+            None => "Can't reach API".to_string(),
+        };
+    }
+    if lower.contains("timed out") || lower.contains("timeout") {
+        return match host_hint {
+            Some(host) => format!("API timed out ({host})"),
+            None => "API timed out".to_string(),
+        };
+    }
+    if lower.contains("dns") || lower.contains("name or service not known") {
+        return match host_hint {
+            Some(host) => format!("Can't resolve API host ({host})"),
+            None => "Can't resolve API host".to_string(),
+        };
+    }
+    if lower.contains("reqwest::error") || raw.contains("Url { scheme:") {
+        return match host_hint {
+            Some(host) => format!("API request failed ({host})"),
+            None => "API request failed".to_string(),
+        };
+    }
+
+    // Prefer the leading human prefix when a Debug dump was appended.
+    if let Some(idx) = raw.find("reqwest::Error") {
+        let prefix = raw[..idx].trim().trim_end_matches(':').trim();
+        if !prefix.is_empty() {
+            return match host_hint {
+                Some(host) if prefix.len() < 48 => format!("{prefix} ({host})"),
+                _ => truncate_toast(prefix),
+            };
+        }
+    }
+
+    truncate_toast(raw)
+}
+
+fn extract_url_host(raw: &str) -> Option<String> {
+    // Prefer plain http(s)://host:port in the message.
+    if let Some(url_start) = raw.find("http://").or_else(|| raw.find("https://")) {
+        let rest = &raw[url_start..];
+        let end = rest
+            .find(|c: char| c.is_whitespace() || c == ',' || c == '}' || c == '"')
+            .unwrap_or(rest.len());
+        let url = &rest[..end];
+        if let Some(stripped) = url
+            .strip_prefix("http://")
+            .or_else(|| url.strip_prefix("https://"))
+        {
+            let hostport = stripped.split('/').next().unwrap_or(stripped);
+            if !hostport.is_empty() {
+                return Some(hostport.to_string());
+            }
+        }
+    }
+    // Debug dumps: url: Url { scheme: "http", host: Some("127.0.0.1"), port: Some(8010), ...
+    let host = capture_after(raw, "host: Some(\"")?;
+    let port = capture_after(raw, "port: Some(").map(|p| {
+        p.chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+    });
+    match port {
+        Some(p) if !p.is_empty() => Some(format!("{host}:{p}")),
+        _ => Some(host),
+    }
+}
+
+fn capture_after<'a>(hay: &'a str, needle: &str) -> Option<String> {
+    let start = hay.find(needle)? + needle.len();
+    let rest = &hay[start..];
+    let end = rest
+        .find(|c: char| c == '"' || c == ')' || c == ',' || c == ' ')
+        .unwrap_or(rest.len());
+    let s = rest[..end].trim();
+    if s.is_empty() {
+        None
+    } else {
+        Some(s.to_string())
+    }
+}
+
+fn truncate_toast(s: &str) -> String {
+    const MAX: usize = 96;
+    let trimmed = s.trim();
+    if trimmed.chars().count() <= MAX {
+        return trimmed.to_string();
+    }
+    let mut out: String = trimmed.chars().take(MAX.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
 impl ToastManager {
     pub fn new() -> Self {
         Self {
@@ -45,6 +150,19 @@ impl ToastManager {
     }
 
     pub fn show(&mut self, message: String, toast_type: ToastType, viewport_size: Vec2) {
+        // Coalesce identical in-flight toasts: refresh timer instead of stacking spam.
+        if let Some(existing) = self
+            .toasts
+            .iter_mut()
+            .rev()
+            .find(|t| t.toast_type == toast_type && t.message == message)
+        {
+            existing.created_at = Instant::now();
+            existing.opacity = 1.0;
+            self.layout_toast_positions(viewport_size);
+            return;
+        }
+
         let id = self.next_id;
         self.next_id += 1;
 
@@ -60,6 +178,12 @@ impl ToastManager {
         };
 
         self.toasts.push(toast);
+        // Cap stack so a burst of distinct errors cannot bury chrome.
+        const MAX_TOASTS: usize = 3;
+        if self.toasts.len() > MAX_TOASTS {
+            let drop_n = self.toasts.len() - MAX_TOASTS;
+            self.toasts.drain(0..drop_n);
+        }
         self.layout_toast_positions(viewport_size);
     }
 
@@ -118,4 +242,3 @@ impl Default for ToastManager {
         Self::new()
     }
 }
-

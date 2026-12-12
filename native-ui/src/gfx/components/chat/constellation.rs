@@ -588,7 +588,7 @@ pub(crate) fn render_constellation(renderer: &mut Renderer, app: &App, vertices:
 
             if !node.shard.user_visible {
                 let user_text_start = Vec2::new(bubble_x + padding, bubble_y + padding);
-                let mut placeholder = Text::new_for_render("(Message hidden)")
+                let mut placeholder = Text::new_for_render("(Hidden from pack)")
                     .with_font_size(font_small)
                     .with_color(style::text::TERTIARY())
                     .with_alignment(TextAlignment::Left);
@@ -834,7 +834,7 @@ pub(crate) fn render_constellation(renderer: &mut Renderer, app: &App, vertices:
             let assistant_text_start = Vec2::new(bubble_x + padding, bubble_y + padding);
             if !node.shard.assistant_visible {
                 let placeholder_height = style::constellation::HIDDEN_PLACEHOLDER_HEIGHT * scale;
-                let mut placeholder = Text::new_for_render("(Message hidden)")
+                let mut placeholder = Text::new_for_render("(Hidden from pack)")
                     .with_font_size(font_small)
                     .with_color(style::text::TERTIARY())
                     .with_alignment(TextAlignment::Left);
@@ -1026,8 +1026,13 @@ pub(crate) fn render_constellation(renderer: &mut Renderer, app: &App, vertices:
         );
         let widths = [shard_btn_row, shard_btn_row, shard_btn_row, shard_btn_row];
         let rects = layout::stack_horizontal(&action_area, &widths, shard_row_space, 0.0);
+        let hide_icon = if node.shard.visible {
+            icon_names::EYE_CLOSED
+        } else {
+            icon_names::EYE_OPEN
+        };
         let icons = [
-            icon_names::EYE_CLOSED,
+            hide_icon,
             icon_names::PLUS,
             icon_names::FOLDER,
             icon_names::DOTS_6_VERTICAL,
