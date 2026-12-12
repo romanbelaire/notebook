@@ -9,7 +9,9 @@ Fail loud — no silent fallbacks that hide missing checkpoints.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
+import os
 import re
 from dataclasses import asdict, dataclass, field
 from typing import Any, Protocol
@@ -18,6 +20,9 @@ from typing import Any, Protocol
 ENCODER_DIM = 384
 HIDDEN1 = 256
 HIDDEN2 = 128
+
+# Default critic checkpoint written by overnight train; runtime loads if present.
+DEFAULT_CHECKPOINT_PATH = os.path.join("db", "harness_critic.ckpt.json")
 
 _critic: MiniLlmMlpCritic | None = None
 
@@ -132,6 +137,85 @@ class MlpValueHead:
         h2 = [_relu(_dot(self.w2[i], h1) + self.b2[i]) for i in range(self.h2)]
         return _dot(self.w3[0], h2) + self.b3[0]
 
+    def forward_cache(self, x: list[float]) -> tuple[float, list[float], list[float]]:
+        """Forward pass returning (v, h1, h2) for SGD updates. CPU only."""
+        if len(x) != self.in_dim:
+            raise ValueError(f"expected dim {self.in_dim}, got {len(x)}")
+        h1 = [_relu(_dot(self.w1[i], x) + self.b1[i]) for i in range(self.h1)]
+        h2 = [_relu(_dot(self.w2[i], h1) + self.b2[i]) for i in range(self.h2)]
+        v = _dot(self.w3[0], h2) + self.b3[0]
+        return v, h1, h2
+
+    def sgd_step(self, x: list[float], target: float, lr: float) -> float:
+        """One MSE SGD step on (x → V). Returns squared error before update."""
+        if lr <= 0.0:
+            raise ValueError(f"lr must be > 0, got {lr}")
+        v, h1, h2 = self.forward_cache(x)
+        err = v - target
+        loss = err * err
+        # L = (v - target)^2 ; dL/dv = 2*(v-target)
+        dv = 2.0 * err
+
+        # Gradients computed against current weights, then applied (no in-place race).
+        gw3 = [dv * h2[j] for j in range(self.h2)]
+        gb3 = dv
+        dh2 = [dv * self.w3[0][j] if h2[j] > 0.0 else 0.0 for j in range(self.h2)]
+        gw2 = [[dh2[i] * h1[j] for j in range(self.h1)] for i in range(self.h2)]
+        gb2 = list(dh2)
+        dh1 = [0.0] * self.h1
+        for j in range(self.h1):
+            if h1[j] <= 0.0:
+                continue
+            s = 0.0
+            for i in range(self.h2):
+                s += self.w2[i][j] * dh2[i]
+            dh1[j] = s
+        gw1 = [[dh1[i] * x[j] for j in range(self.in_dim)] for i in range(self.h1)]
+        gb1 = list(dh1)
+
+        for j in range(self.h2):
+            self.w3[0][j] -= lr * gw3[j]
+        self.b3[0] -= lr * gb3
+        for i in range(self.h2):
+            for j in range(self.h1):
+                self.w2[i][j] -= lr * gw2[i][j]
+            self.b2[i] -= lr * gb2[i]
+        for i in range(self.h1):
+            for j in range(self.in_dim):
+                self.w1[i][j] -= lr * gw1[i][j]
+            self.b1[i] -= lr * gb1[i]
+        return loss
+
+    def to_state_dict(self) -> dict[str, Any]:
+        return {
+            "in_dim": self.in_dim,
+            "h1": self.h1,
+            "h2": self.h2,
+            "w1": self.w1,
+            "b1": self.b1,
+            "w2": self.w2,
+            "b2": self.b2,
+            "w3": self.w3,
+            "b3": self.b3,
+        }
+
+    @classmethod
+    def from_state_dict(cls, state: dict[str, Any]) -> MlpValueHead:
+        mlp = cls(in_dim=state["in_dim"], h1=state["h1"], h2=state["h2"], seed=0)
+        mlp.w1 = state["w1"]
+        mlp.b1 = state["b1"]
+        mlp.w2 = state["w2"]
+        mlp.b2 = state["b2"]
+        mlp.w3 = state["w3"]
+        mlp.b3 = state["b3"]
+        if len(mlp.w1) != mlp.h1 or len(mlp.w1[0]) != mlp.in_dim:
+            raise ValueError("checkpoint w1 shape mismatch")
+        if len(mlp.w2) != mlp.h2 or len(mlp.w2[0]) != mlp.h1:
+            raise ValueError("checkpoint w2 shape mismatch")
+        if len(mlp.w3) != 1 or len(mlp.w3[0]) != mlp.h2:
+            raise ValueError("checkpoint w3 shape mismatch")
+        return mlp
+
 
 class MiniLlmMlpCritic:
     """score(s, tool_set) → V; rank(s, candidates) ordered by V.
@@ -148,24 +232,32 @@ class MiniLlmMlpCritic:
         *,
         checkpoint_path: str | None = None,
         use_sentence_transformer: bool = False,
+        encoder_kind: str = "hash",
     ) -> None:
         if encoder is not None:
             self.encoder = encoder
+            self.encoder_kind = encoder_kind
         elif use_sentence_transformer:
             self.encoder = SentenceTransformerEncoder()
+            self.encoder_kind = "sentence_transformer"
         else:
             self.encoder = HashMiniEncoder()
+            self.encoder_kind = "hash"
         self.mlp = mlp if mlp is not None else MlpValueHead(in_dim=self.encoder.dim)
         self.checkpoint_path = checkpoint_path
-        self.cold_start = checkpoint_path is None
+        self.cold_start = True
+        if checkpoint_path is not None:
+            self.load_checkpoint(checkpoint_path)
 
     def _pair_text(self, state_text: str, tool_set: ToolSetCandidate) -> str:
         return f"STATE:\n{state_text}\n\nTOOL_SET:\n{tool_set.describe()}"
 
+    def encode_pair(self, state_text: str, tool_set: ToolSetCandidate) -> list[float]:
+        return self.encoder.encode(self._pair_text(state_text, tool_set))
+
     def score(self, state_text: str, tool_set: ToolSetCandidate) -> CriticScore:
         components = heuristic_components(state_text, tool_set)
-        pair = self._pair_text(state_text, tool_set)
-        emb = self.encoder.encode(pair)
+        emb = self.encode_pair(state_text, tool_set)
         v_mlp = self.mlp.forward(emb)
         if self.cold_start:
             # Soft mix: heuristic primary, MLP stub as tiny explore signal
@@ -195,6 +287,43 @@ class MiniLlmMlpCritic:
         for i, s in enumerate(scored):
             s.rank = i
         return scored
+
+    def save_checkpoint(self, path: str, *, meta: dict[str, Any] | None = None) -> str:
+        """Write MLP (+ encoder kind) checkpoint. Fail loud on I/O errors."""
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        payload = {
+            "format": "harness_critic_v1",
+            "encoder_kind": self.encoder_kind,
+            "encoder_dim": self.encoder.dim,
+            "mlp": self.mlp.to_state_dict(),
+            "meta": meta or {},
+        }
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(payload, f)
+        self.checkpoint_path = path
+        self.cold_start = False
+        return path
+
+    def load_checkpoint(self, path: str) -> None:
+        """Load MLP weights from overnight train ckpt. Fail loud if missing/bad."""
+        if not os.path.isfile(path):
+            raise FileNotFoundError(f"critic checkpoint not found: {path}")
+        with open(path, encoding="utf-8") as f:
+            payload = json.load(f)
+        if payload["format"] != "harness_critic_v1":
+            raise ValueError(f"unsupported critic checkpoint format: {payload['format']!r}")
+        if payload["encoder_dim"] != self.encoder.dim:
+            raise ValueError(
+                f"encoder_dim mismatch: ckpt={payload['encoder_dim']} runtime={self.encoder.dim}"
+            )
+        ckpt_kind = payload["encoder_kind"]
+        if ckpt_kind != self.encoder_kind:
+            raise ValueError(
+                f"encoder_kind mismatch: ckpt={ckpt_kind!r} runtime={self.encoder_kind!r}"
+            )
+        self.mlp = MlpValueHead.from_state_dict(payload["mlp"])
+        self.checkpoint_path = path
+        self.cold_start = False
 
 
 def heuristic_components(state_text: str, tool_set: ToolSetCandidate) -> dict[str, float]:
@@ -294,9 +423,21 @@ def heuristic_shortlist(
 
 
 def get_critic() -> MiniLlmMlpCritic:
+    """Process singleton. Loads DEFAULT_CHECKPOINT_PATH when present (idle swap)."""
     global _critic
     if _critic is None:
-        _critic = MiniLlmMlpCritic()
+        ckpt = DEFAULT_CHECKPOINT_PATH if os.path.isfile(DEFAULT_CHECKPOINT_PATH) else None
+        _critic = MiniLlmMlpCritic(checkpoint_path=ckpt)
+    return _critic
+
+
+def reload_critic(checkpoint_path: str | None = None) -> MiniLlmMlpCritic:
+    """Replace process critic (call at idle after overnight train). Fail loud."""
+    global _critic
+    path = checkpoint_path if checkpoint_path is not None else DEFAULT_CHECKPOINT_PATH
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"cannot reload critic; checkpoint missing: {path}")
+    _critic = MiniLlmMlpCritic(checkpoint_path=path)
     return _critic
 
 
