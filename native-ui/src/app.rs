@@ -4,7 +4,7 @@ use crate::ui::chat_window::{ChatMessage, Citation, MessageRole};
 use crate::state::{ChatState, GraphState, UIState, SettingsState, InsightsState};
 use crate::api::ApiClient;
 use crate::api::models::Collection;
-use crate::persistence::{ConversationPersistence, KnowledgeGraphStore, SettingsPersistence};
+use crate::persistence::{ConversationPersistence, DocumentPersistence, KnowledgeGraphStore, SettingsPersistence};
 use crate::knowledge::model::{GraphRef, RefKind, shard_external_id};
 use glam::Vec2;
 use winit::event::{ElementState, MouseButton};
@@ -124,6 +124,8 @@ pub struct App {
     /// Last papers list from API (for @-mention picker and global search).
     pub papers_cache: Vec<crate::api::models::ApiPaper>,
     papers_loaded: bool,
+    /// Cached notepad document IDs (avoid read_dir every frame / cursor move).
+    pub document_ids: Vec<String>,
     insights_loaded: bool,
     /// One-shot: ensure we have a conversation and graph on startup when none exist.
     conversation_ensured: bool,
@@ -418,6 +420,35 @@ fn macro_constellation_tooltip(
 }
 
 impl App {
+    /// Re-read notepad document IDs from disk. Call after create/delete, not every frame.
+    pub fn refresh_document_ids(&mut self) {
+        self.document_ids = DocumentPersistence::list_documents().unwrap_or_default();
+    }
+
+    /// True when a text caret is focused and should blink (idle WaitUntil, not 60fps).
+    pub fn text_caret_focused(&self) -> bool {
+        if self.focused_input.is_some() {
+            return true;
+        }
+        if let Some(chat) = &self.chat_window {
+            if chat.input_field.focused
+                || chat.editing_message_idx.is_some()
+                || chat.adding_note_msg_idx.is_some()
+                || chat.editing_note.is_some()
+            {
+                return true;
+            }
+        }
+        if self.ui_state.active_tab == Tab::Notepad {
+            if let Some(notepad) = &self.notepad_window {
+                if notepad.editor.cursor.is_some() {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     pub fn new(viewport_size: (u32, u32)) -> Self {
         let viewport = Vec2::new(viewport_size.0 as f32, viewport_size.1 as f32);
 
@@ -626,6 +657,7 @@ impl App {
             collections_loaded: false,
             papers_cache: Vec::new(),
             papers_loaded: false,
+            document_ids: DocumentPersistence::list_documents().unwrap_or_default(),
             insights_loaded: false,
             conversation_ensured: false,
             current_ingest_task_id: None,
@@ -2811,6 +2843,7 @@ impl App {
                         if let Some(ref mut notepad) = self.notepad_window {
                             let doc_id = notepad.editor.create_new_document();
                             self.sidebar.selected_document_id = Some(doc_id);
+                            self.refresh_document_ids();
                         }
                         return;
                     }
@@ -2920,7 +2953,7 @@ impl App {
                     }
                     
                     // Check if clicked on documents list
-                    if let Ok(document_ids) = DocumentPersistence::list_documents() {
+                    { let document_ids = self.document_ids.clone();
                         if let Some(index) = self.sidebar.get_document_at(self.mouse_pos, &document_ids) {
                             if index < document_ids.len() {
                                 let item_height = 40.0;
@@ -2955,6 +2988,7 @@ impl App {
                                             let new_doc_id = notepad.editor.create_new_document();
                                             self.sidebar.selected_document_id = Some(new_doc_id);
                                         }
+                                        self.refresh_document_ids();
                                         return;
                                     }
                                 }
@@ -3885,9 +3919,22 @@ impl App {
         self.drag_state = crate::ui::events::DragState::None;
     }
 
-    pub fn on_cursor_moved(&mut self, pos: winit::dpi::PhysicalPosition<f64>) {
+    pub fn on_cursor_moved(&mut self, pos: winit::dpi::PhysicalPosition<f64>) -> bool {
         let old_pos = self.mouse_pos;
         self.mouse_pos = Vec2::new(pos.x as f32, pos.y as f32);
+
+        let prev_hover_node = self.chat_window.as_ref().and_then(|c| c.hovered_node_id.clone());
+        let prev_tooltip = self.constellation_tooltip.is_some();
+        let prev_glow_target = self.sidebar_edge_glow_target_intensity;
+        let prev_glow_pos = self.sidebar_edge_glow_position;
+        let prev_conv_hover = self.sidebar.hovered_conversation_index;
+        let prev_doc_hover = self.sidebar.hovered_document_index;
+        let prev_col_hover = self.sidebar.hovered_collection_index;
+        let prev_insight_hover = self.sidebar.hovered_insight_id.clone();
+        let prev_settings_hover = self.sidebar.settings_panel_hovered_item;
+        let prev_new_conv_btn = self.sidebar.new_conversation_button.state;
+        let prev_new_doc_btn = self.sidebar.new_document_button.state;
+        let prev_settings_btn = self.sidebar.settings_button.state;
 
         self.desired_cursor_icon = CursorIcon::Default;
         
@@ -4039,6 +4086,7 @@ impl App {
         }
         
         // Handle text selection and block dragging in notepad
+        let mut notepad_drag_visual = false;
         if let Some(ref mut notepad) = self.notepad_window {
             if self.ui_state.active_tab == Tab::Notepad {
                 // Handle if selecting text or dragging a block
@@ -4046,9 +4094,32 @@ impl App {
                     // Use TextEditor trait for consistency
                     use crate::ui::TextEditor;
                     TextEditor::on_mouse_move(&mut notepad.editor, self.mouse_pos);
+                    notepad_drag_visual = true;
                 }
             }
         }
+
+        let hover_node = self.chat_window.as_ref().and_then(|c| c.hovered_node_id.clone());
+        let visual_changed = prev_hover_node != hover_node
+            || prev_tooltip != self.constellation_tooltip.is_some()
+            || (prev_glow_target - self.sidebar_edge_glow_target_intensity).abs() > 0.001
+            || prev_glow_pos != self.sidebar_edge_glow_position
+            || prev_conv_hover != self.sidebar.hovered_conversation_index
+            || prev_doc_hover != self.sidebar.hovered_document_index
+            || prev_col_hover != self.sidebar.hovered_collection_index
+            || prev_insight_hover != self.sidebar.hovered_insight_id
+            || prev_settings_hover != self.sidebar.settings_panel_hovered_item
+            || prev_new_conv_btn != self.sidebar.new_conversation_button.state
+            || prev_new_doc_btn != self.sidebar.new_document_button.state
+            || prev_settings_btn != self.sidebar.settings_button.state
+            || self.is_dragging
+            || self.is_dragging_window
+            || self.dragging_id.is_some()
+            || self.chat_window.as_ref().is_some_and(|c| c.constellation_view.pan_drag_start.is_some())
+            || notepad_drag_visual
+            || (self.sidebar_edge_glow_intensity - self.sidebar_edge_glow_target_intensity).abs() > 0.001;
+
+        visual_changed
     }
 
     pub fn on_mouse_wheel(&mut self, delta: winit::event::MouseScrollDelta) {
@@ -4105,7 +4176,7 @@ impl App {
                 self.sidebar.conversations_list.scroll(-scroll_amount);
                 // Update highlight bar position after scrolling
                 use crate::persistence::DocumentPersistence;
-                let document_ids = DocumentPersistence::list_documents().unwrap_or_default();
+                let document_ids = self.document_ids.clone();
                 let collection_ids = self.library_window.as_ref().map(|w| w.collections.iter().map(|c| c.id).collect::<Vec<i32>>()).unwrap_or_default();
                 self.sidebar.update_hover_state(
                     self.mouse_pos,
@@ -4118,7 +4189,7 @@ impl App {
                 self.sidebar.documents_list.scroll(-scroll_amount);
                 // Update highlight bar position after scrolling
                 use crate::persistence::DocumentPersistence;
-                let document_ids = DocumentPersistence::list_documents().unwrap_or_default();
+                let document_ids = self.document_ids.clone();
                 let collection_ids = self.library_window.as_ref().map(|w| w.collections.iter().map(|c| c.id).collect::<Vec<i32>>()).unwrap_or_default();
                 self.sidebar.update_hover_state(
                     self.mouse_pos,
@@ -4130,7 +4201,7 @@ impl App {
             } else if self.sidebar.collections_list.contains(self.mouse_pos - self.sidebar.position) {
                 self.sidebar.collections_list.scroll(-scroll_amount);
                 use crate::persistence::DocumentPersistence;
-                let document_ids = DocumentPersistence::list_documents().unwrap_or_default();
+                let document_ids = self.document_ids.clone();
                 let collection_ids = self.library_window.as_ref().map(|w| w.collections.iter().map(|c| c.id).collect::<Vec<i32>>()).unwrap_or_default();
                 self.sidebar.update_hover_state(
                     self.mouse_pos,
@@ -4142,7 +4213,7 @@ impl App {
             } else if self.sidebar.insights_panel.insights_list.contains(self.mouse_pos) {
                 self.sidebar.insights_panel.insights_list.scroll(-scroll_amount);
                 use crate::persistence::DocumentPersistence;
-                let document_ids = DocumentPersistence::list_documents().unwrap_or_default();
+                let document_ids = self.document_ids.clone();
                 let collection_ids = self.library_window.as_ref().map(|w| w.collections.iter().map(|c| c.id).collect::<Vec<i32>>()).unwrap_or_default();
                 self.sidebar.update_hover_state(
                     self.mouse_pos,
@@ -4729,7 +4800,7 @@ impl App {
                         let sender = self.harness_task_sender.clone();
                         let open_id = self.open_harness_task_id.clone();
                         tokio::spawn(async move {
-                            let api_client = crate::api::ApiClient::new(base_url);
+                            let api_client = crate::api::ApiClient::new(Some(base_url));
                             let result = if let Some(task_id) = open_id {
                                 api_client
                                     .harness_task_stop(&crate::api::models::HarnessTaskStopRequest {
@@ -7194,7 +7265,7 @@ impl App {
         self.header.update(dt);
         // Update document list
         use crate::persistence::DocumentPersistence;
-        let documents = DocumentPersistence::list_documents().unwrap_or_default();
+        let documents = self.document_ids.clone();
         
         self.sidebar.update(
             dt,
@@ -7641,7 +7712,7 @@ impl App {
         }
         
         // Update sidebar hover states for list items
-        let document_ids = DocumentPersistence::list_documents().unwrap_or_default();
+        let document_ids = self.document_ids.clone();
         let collection_ids = self.library_window.as_ref().map(|w| w.collections.iter().map(|c| c.id).collect::<Vec<i32>>()).unwrap_or_default();
         self.sidebar.update_hover_state(
             self.mouse_pos,

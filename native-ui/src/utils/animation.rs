@@ -131,7 +131,7 @@ impl SpringAnimation {
 
     /// Check if the animation has reached its target
     pub fn is_at_target(&self) -> bool {
-        (self.value - self.target).abs() < 0.01
+        (self.value - self.target).abs() < 0.01 && self.velocity.abs() < 0.01
     }
 
     /// Get the current interpolated value

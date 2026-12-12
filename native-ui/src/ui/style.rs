@@ -170,7 +170,8 @@ pub mod constellation {
     pub const MACRO_NODE_RADIUS_PX: f32 = 3.2;
     pub const MACRO_NODE_HIT_RADIUS_PAD_PX: f32 = 3.0;
     pub const MACRO_SELECTED_RING_PX: f32 = 1.6;
-    pub const MACRO_JIGGLE_AMPLITUDE_PX: f32 = 2.2;
+    /// Disabled: perpetual jiggle added motion cost with no product value.
+    pub const MACRO_JIGGLE_AMPLITUDE_PX: f32 = 0.0;
     pub const MACRO_JIGGLE_RATE_HZ: f32 = 0.8;
     pub const MACRO_TOOLTIP_WIDTH: f32 = 340.0;
     pub const FAR_SIMPLIFY_THRESHOLD: f32 = 2.5;
