@@ -11,6 +11,24 @@ description: >-
 Documents live under `data/documents/{id}.json`. Collaboration sidecars are
 `data/documents/{id}.collab.json`. The Rust UI and MCP share that root.
 
+## Launch (CLI)
+
+From the repo root:
+
+```bash
+# 1) Backend (hosts POST /mcp + harness routes)
+uvicorn rag_server.main:app --reload --port 8000
+
+# 2a) Cursor / MCP stdio client (requires step 1)
+python -m app.mcp_stdio
+
+# 2b) Optional: print JSON lines for each UI user_turn
+python -m app.harness.listen
+```
+
+Override the base URL with `NOTEBOOK_URL` (default `http://127.0.0.1:8000`).
+HTTP MCP is also at `POST http://127.0.0.1:8000/mcp`.
+
 ## Session binding
 
 1. Open or stay on a conversation so a `graph_id` is active.

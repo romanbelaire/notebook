@@ -18,7 +18,8 @@ import urllib.request
 
 def _url() -> str:
     base = os.environ.get("NOTEBOOK_URL", "http://127.0.0.1:8000").rstrip("/")
-    return base + "/harness/events"
+    # Live SSE fan-out (user turns). Tip keeps GET /harness/events for the event log.
+    return base + "/harness/listen"
 
 
 def _stream() -> None:
