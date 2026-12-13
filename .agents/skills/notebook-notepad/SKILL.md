@@ -32,6 +32,12 @@ Do not pass filesystem paths.
 - **Editing mode (UI):** Hard writes are fine for automation.
   - `scratchpad_read` / `scratchpad_append` / `scratchpad_replace`
   - `str_replace_based_edit_tool` (`view`, `create`, `str_replace`, `insert`)
+    — plain text only; new lines become Paragraphs
+- **Block structure (preferred for headings/lists/code):**
+  - `notepad_blocks` — list `{index, id, block_type, text, …}`
+  - `notepad_block_insert` — typed block (`Heading1`, `Code`, `List`, …)
+  - `notepad_block_update` — change type and/or text
+  - `notepad_block_delete`
 - **Suggesting mode (UI):** Prefer proposals the user accepts/rejects.
   - `notepad_suggest` with `old_text` / `new_text` (optional `block_id`)
   - `notepad_suggestion_accept` / `notepad_suggestion_reject` only when the user
@@ -44,6 +50,14 @@ Do not pass filesystem paths.
 When the UI mode button shows **Suggesting**, default to `notepad_suggest` and
 `notepad_comment` instead of `str_replace`.
 
+## Block types
+
+Agent-writable Stylus types: `Paragraph`, `Heading1`–`Heading5`, `Quote`,
+`List`, `NumberedList`, `Code` (optional `language`), `Checkbox` (optional
+`checked`), `Callout` (optional `callout_type`), `Latex`, `Mermaid`, `Divider`.
+
+Place inserts with 0-based `index` or `after_id`.
+
 ## Live UI
 
 The notepad polls document/collab mtimes. After you write, the open pad reloads
@@ -53,7 +67,9 @@ unless the user has unsaved local edits (then only collab overlays refresh).
 
 ```text
 get_context
-scratchpad_read  (or str_replace_based_edit_tool view path=scratchpad)
+notepad_blocks
+notepad_block_insert block_type=Heading1 text=Overview
+notepad_block_insert block_type=Paragraph text=…
 notepad_suggest old_text=… new_text=…
 notepad_comment body=…
 ```

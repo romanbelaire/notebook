@@ -19,6 +19,10 @@ from app.harness.service import (
     memory_search,
     memory_update,
     note_client,
+    notepad_block_delete,
+    notepad_block_insert,
+    notepad_block_update,
+    notepad_blocks,
     notepad_collab,
     notepad_comment_add,
     notepad_comment_resolve,
@@ -256,6 +260,67 @@ _TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "notepad_blocks",
+        "description": "List Stylus blocks with ids, types, and text. Prefer this over plain scratchpad_read when structure matters (headings, code, lists, callouts).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "graph_id": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "notepad_block_insert",
+        "description": "Insert a typed Stylus block. Types: Paragraph, Heading1-Heading5, Quote, List, NumberedList, Code, Checkbox, Callout, Latex, Mermaid, Divider. Place with index (0-based) or after_id.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "block_type": {"type": "string"},
+                "text": {"type": "string"},
+                "path": {"type": "string"},
+                "index": {"type": "integer"},
+                "after_id": {"type": "string"},
+                "language": {"type": "string"},
+                "checked": {"type": "boolean"},
+                "callout_type": {"type": "string"},
+                "graph_id": {"type": "string"},
+            },
+            "required": ["block_type"],
+        },
+    },
+    {
+        "name": "notepad_block_update",
+        "description": "Change a block's type and/or text (and Code language / Checkbox checked / Callout callout_type).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "block_id": {"type": "string"},
+                "block_type": {"type": "string"},
+                "text": {"type": "string"},
+                "path": {"type": "string"},
+                "language": {"type": "string"},
+                "checked": {"type": "boolean"},
+                "callout_type": {"type": "string"},
+                "graph_id": {"type": "string"},
+            },
+            "required": ["block_id"],
+        },
+    },
+    {
+        "name": "notepad_block_delete",
+        "description": "Delete a Stylus block by id.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "block_id": {"type": "string"},
+                "path": {"type": "string"},
+                "graph_id": {"type": "string"},
+            },
+            "required": ["block_id"],
+        },
+    },
+    {
         "name": "memory_search",
         "description": "Search durable memories. Unpinned memories are not part of get_context.",
         "inputSchema": {
@@ -481,6 +546,43 @@ def call_tool(name: str, arguments: dict[str, Any]) -> str:
         return json.dumps(
             notepad_suggestion_reject(
                 arguments["suggestion_id"],
+                path=arguments.get("path") or "scratchpad",
+                graph_id=graph_id,
+            )
+        )
+    if name == "notepad_blocks":
+        return json.dumps(notepad_blocks(arguments.get("path") or "scratchpad", graph_id))
+    if name == "notepad_block_insert":
+        return json.dumps(
+            notepad_block_insert(
+                arguments["block_type"],
+                text=arguments.get("text") or "",
+                path=arguments.get("path") or "scratchpad",
+                graph_id=graph_id,
+                index=arguments.get("index"),
+                after_id=arguments.get("after_id"),
+                language=arguments.get("language"),
+                checked=bool(arguments.get("checked") or False),
+                callout_type=arguments.get("callout_type") or "info",
+            )
+        )
+    if name == "notepad_block_update":
+        return json.dumps(
+            notepad_block_update(
+                arguments["block_id"],
+                path=arguments.get("path") or "scratchpad",
+                graph_id=graph_id,
+                block_type=arguments.get("block_type"),
+                text=arguments.get("text"),
+                language=arguments.get("language"),
+                checked=arguments.get("checked"),
+                callout_type=arguments.get("callout_type"),
+            )
+        )
+    if name == "notepad_block_delete":
+        return json.dumps(
+            notepad_block_delete(
+                arguments["block_id"],
                 path=arguments.get("path") or "scratchpad",
                 graph_id=graph_id,
             )

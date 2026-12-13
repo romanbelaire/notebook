@@ -426,6 +426,90 @@ def notepad_suggestion_reject(
     return reject_suggestion(doc_id, suggestion_id)
 
 
+def notepad_blocks(path: str = "scratchpad", graph_id: str | None = None) -> dict:
+    from app.harness.notepad_text import format_blocks_view, read_document_blocks
+
+    doc_id = resolve_document_id(path, graph_id)
+    return {
+        "document_id": doc_id,
+        "blocks": read_document_blocks(doc_id),
+        "view": format_blocks_view(doc_id),
+    }
+
+
+def notepad_block_insert(
+    block_type: str,
+    text: str = "",
+    path: str = "scratchpad",
+    graph_id: str | None = None,
+    index: int | None = None,
+    after_id: str | None = None,
+    language: str | None = None,
+    checked: bool = False,
+    callout_type: str = "info",
+) -> dict:
+    from app.harness.notepad_text import insert_block
+
+    doc_id = resolve_document_id(path, graph_id)
+    block = insert_block(
+        doc_id,
+        block_type,
+        text,
+        index=index,
+        after_id=after_id,
+        language=language,
+        checked=checked,
+        callout_type=callout_type,
+    )
+    gid = graph_id or active_graph_id()
+    if gid:
+        touch_graph(gid)
+    return {"document_id": doc_id, "block": block}
+
+
+def notepad_block_update(
+    block_id: str,
+    path: str = "scratchpad",
+    graph_id: str | None = None,
+    block_type: str | None = None,
+    text: str | None = None,
+    language: str | None = None,
+    checked: bool | None = None,
+    callout_type: str | None = None,
+) -> dict:
+    from app.harness.notepad_text import update_block
+
+    doc_id = resolve_document_id(path, graph_id)
+    block = update_block(
+        doc_id,
+        block_id,
+        block_type=block_type,
+        text=text,
+        language=language,
+        checked=checked,
+        callout_type=callout_type,
+    )
+    gid = graph_id or active_graph_id()
+    if gid:
+        touch_graph(gid)
+    return {"document_id": doc_id, "block": block}
+
+
+def notepad_block_delete(
+    block_id: str,
+    path: str = "scratchpad",
+    graph_id: str | None = None,
+) -> dict:
+    from app.harness.notepad_text import delete_block
+
+    doc_id = resolve_document_id(path, graph_id)
+    result = delete_block(doc_id, block_id)
+    gid = graph_id or active_graph_id()
+    if gid:
+        touch_graph(gid)
+    return {"document_id": doc_id, **result}
+
+
 def todo_read(graph_id: str | None = None) -> dict:
     gid = resolve_graph_id(graph_id)
     return {"graph_id": gid, "items": list_todos(gid)}

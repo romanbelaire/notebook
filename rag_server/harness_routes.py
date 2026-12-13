@@ -24,6 +24,10 @@ from app.harness.service import (
     memory_search,
     memory_update,
     note_client,
+    notepad_block_delete,
+    notepad_block_insert,
+    notepad_block_update,
+    notepad_blocks,
     notepad_collab,
     notepad_comment_add,
     notepad_comment_resolve,
@@ -131,6 +135,35 @@ class NotepadSuggestionActionRequest(BaseModel):
 
 
 class NotepadCommentResolveRequest(BaseModel):
+    path: str = "scratchpad"
+    graph_id: Optional[str] = None
+
+
+class NotepadBlockInsertRequest(BaseModel):
+    block_type: str
+    text: str = ""
+    path: str = "scratchpad"
+    index: Optional[int] = None
+    after_id: Optional[str] = None
+    language: Optional[str] = None
+    checked: bool = False
+    callout_type: str = "info"
+    graph_id: Optional[str] = None
+
+
+class NotepadBlockUpdateRequest(BaseModel):
+    block_id: str
+    path: str = "scratchpad"
+    block_type: Optional[str] = None
+    text: Optional[str] = None
+    language: Optional[str] = None
+    checked: Optional[bool] = None
+    callout_type: Optional[str] = None
+    graph_id: Optional[str] = None
+
+
+class NotepadBlockDeleteRequest(BaseModel):
+    block_id: str
     path: str = "scratchpad"
     graph_id: Optional[str] = None
 
@@ -430,6 +463,55 @@ def register_harness_routes(app) -> None:
         try:
             return notepad_suggestion_reject(
                 suggestion_id, path=payload.path, graph_id=payload.graph_id
+            )
+        except (KeyError, ValueError) as exc:
+            raise _http(exc) from exc
+
+    @app.get("/notepad/blocks")
+    def notepad_blocks_get(path: str = "scratchpad", graph_id: Optional[str] = None):
+        try:
+            return notepad_blocks(path, graph_id)
+        except (KeyError, ValueError) as exc:
+            raise _http(exc) from exc
+
+    @app.post("/notepad/block/insert")
+    def notepad_block_insert_post(payload: NotepadBlockInsertRequest):
+        try:
+            return notepad_block_insert(
+                payload.block_type,
+                text=payload.text,
+                path=payload.path,
+                graph_id=payload.graph_id,
+                index=payload.index,
+                after_id=payload.after_id,
+                language=payload.language,
+                checked=payload.checked,
+                callout_type=payload.callout_type,
+            )
+        except (KeyError, ValueError) as exc:
+            raise _http(exc) from exc
+
+    @app.post("/notepad/block/update")
+    def notepad_block_update_post(payload: NotepadBlockUpdateRequest):
+        try:
+            return notepad_block_update(
+                payload.block_id,
+                path=payload.path,
+                graph_id=payload.graph_id,
+                block_type=payload.block_type,
+                text=payload.text,
+                language=payload.language,
+                checked=payload.checked,
+                callout_type=payload.callout_type,
+            )
+        except (KeyError, ValueError) as exc:
+            raise _http(exc) from exc
+
+    @app.post("/notepad/block/delete")
+    def notepad_block_delete_post(payload: NotepadBlockDeleteRequest):
+        try:
+            return notepad_block_delete(
+                payload.block_id, path=payload.path, graph_id=payload.graph_id
             )
         except (KeyError, ValueError) as exc:
             raise _http(exc) from exc
