@@ -177,6 +177,11 @@ def _http(exc: Exception) -> HTTPException:
 
 
 def register_harness_routes(app) -> None:
+    @app.get("/health")
+    def health():
+        """Used by ``python -m app.mcp_stdio`` before attaching."""
+        return {"ok": True}
+
     @app.post("/mcp")
     async def mcp_endpoint(request: Request):
         message = await request.json()
