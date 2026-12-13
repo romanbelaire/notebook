@@ -1,4 +1,5 @@
 pub mod document;
+pub mod collab;
 pub mod conversation;
 pub mod settings;
 pub mod graph_layout;
@@ -7,6 +8,7 @@ pub mod pdf_reading_positions;
 pub mod knowledge_graph;
 
 pub use document::DocumentPersistence;
+pub use collab::{CollabComment, CollabFile, CollabPersistence, CollabSuggestion};
 pub use conversation::ConversationPersistence;
 pub use settings::SettingsPersistence;
 pub use graph_layout::GraphLayoutPersistence;

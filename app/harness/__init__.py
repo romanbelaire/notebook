@@ -1,5 +1,8 @@
 """Smart Harness: event log, flat task marks, critic V(s, tool_set), overnight train.
 
+Also hosts notepad MCP (scratchpad edit, comments, suggesting) via
+``app.mcp_server`` + ``rag_server.harness_routes``.
+
 Hosted by Constellar send + rag_server; native-ui posts task marks.
 Train offline (CPU-only): `python -m app.harness.train`
 """

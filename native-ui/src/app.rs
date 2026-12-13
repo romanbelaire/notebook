@@ -120,6 +120,8 @@ pub struct App {
     pending_initial_graph_load: Option<String>,
     graph_send_receiver: mpsc::Receiver<Result<(String, crate::api::models::GraphSendResponse), String>>,
     graph_send_sender: mpsc::Sender<Result<(String, crate::api::models::GraphSendResponse), String>>,
+    scratchpad_bind_receiver: mpsc::Receiver<Result<String, String>>,
+    scratchpad_bind_sender: mpsc::Sender<Result<String, String>>,
     collections_loaded: bool,
     /// Last papers list from API (for @-mention picker and global search).
     pub papers_cache: Vec<crate::api::models::ApiPaper>,
@@ -566,6 +568,7 @@ impl App {
         let (note_content_sender, note_content_receiver) = mpsc::channel();
         let (graph_loaded_sender, graph_loaded_receiver) = mpsc::channel();
         let (graph_send_sender, graph_send_receiver) = mpsc::channel();
+        let (scratchpad_bind_sender, scratchpad_bind_receiver) = mpsc::channel();
         let (harness_task_sender, harness_task_receiver) = mpsc::channel();
         let pending_initial_graph_load = chat_state.current_conversation_id.as_ref().and_then(|cid| {
             chat_state.conversations.iter().find(|c| c.id == *cid).and_then(|c| c.graph_id.clone())
@@ -660,6 +663,8 @@ impl App {
             pending_initial_graph_load,
             graph_send_receiver,
             graph_send_sender,
+            scratchpad_bind_receiver,
+            scratchpad_bind_sender,
             collections_loaded: false,
             papers_cache: Vec::new(),
             papers_loaded: false,
@@ -1204,8 +1209,10 @@ impl App {
                                                 let first_block_id = notepad.editor.document.blocks[0].id.clone();
                                                 notepad.editor.focus_block(&first_block_id);
                                             }
+                                            notepad.refresh_collab();
                                             self.focused_input = Some(5);
                                         }
+                                        self.request_scratchpad_bind();
                                     }
                                     Tab::Chat => {
                                         if let Some(ref mut chat) = self.chat_window {
@@ -2663,6 +2670,34 @@ impl App {
                                             self.show_error_toast(format!("Failed to delete: {}", e));
                                         }
                                     }
+                                    return;
+                                }
+                                crate::ui::notepad_window::NotepadHit::ModeButton => {
+                                    notepad.toggle_mode();
+                                    return;
+                                }
+                                crate::ui::notepad_window::NotepadHit::AcceptSuggestion(idx) => {
+                                    match notepad.accept_suggestion_at(idx) {
+                                        Ok(_) => self.show_success_toast("Suggestion accepted".to_string()),
+                                        Err(e) => self.show_error_toast(format!("Accept failed: {}", e)),
+                                    }
+                                    return;
+                                }
+                                crate::ui::notepad_window::NotepadHit::RejectSuggestion(idx) => {
+                                    match notepad.reject_suggestion_at(idx) {
+                                        Ok(_) => self.show_success_toast("Suggestion rejected".to_string()),
+                                        Err(e) => self.show_error_toast(format!("Reject failed: {}", e)),
+                                    }
+                                    return;
+                                }
+                                crate::ui::notepad_window::NotepadHit::ResolveComment(idx) => {
+                                    match notepad.resolve_comment_at(idx) {
+                                        Ok(_) => self.show_success_toast("Comment resolved".to_string()),
+                                        Err(e) => self.show_error_toast(format!("Resolve failed: {}", e)),
+                                    }
+                                    return;
+                                }
+                                crate::ui::notepad_window::NotepadHit::CollabPanel => {
                                     return;
                                 }
                                 crate::ui::notepad_window::NotepadHit::ToolbarButton(button) => {
@@ -7401,7 +7436,11 @@ impl App {
             notepad.update_layout();
             notepad.editor.update(dt);
             notepad.title_input.update(dt);
+            if self.ui_state.active_tab == Tab::Notepad {
+                let _ = notepad.poll_disk_reload();
+            }
         }
+        self.check_scratchpad_bind();
         
         // Update ingest window layout (Data tab)
         if let Some(ref mut ingest) = self.ingest_window {
@@ -8692,6 +8731,63 @@ impl App {
                         // Show error toast
                         self.show_error_toast(format!("Chat API error: {}", error_msg));
                     }
+                }
+            }
+        }
+    }
+
+    /// Activate the current graph and open its scratchpad document in the notepad.
+    pub fn request_scratchpad_bind(&self) {
+        let Some(graph_id) = self.graph_state.graph_id.clone() else {
+            return;
+        };
+        let base_url = self.api_client.base_url.clone();
+        let sender = self.scratchpad_bind_sender.clone();
+        tokio::spawn(async move {
+            let client = crate::api::ApiClient::new(Some(base_url));
+            if let Err(e) = client.activate_graph(&graph_id).await {
+                let _ = sender.send(Err(format!("activate graph: {}", e)));
+                return;
+            }
+            match client.scratchpad_document_id(&graph_id).await {
+                Ok(doc_id) => {
+                    let _ = sender.send(Ok(doc_id));
+                }
+                Err(e) => {
+                    let _ = sender.send(Err(format!("scratchpad id: {}", e)));
+                }
+            }
+        });
+    }
+
+    pub fn check_scratchpad_bind(&mut self) {
+        while let Ok(result) = self.scratchpad_bind_receiver.try_recv() {
+            match result {
+                Ok(doc_id) => {
+                    if let Some(ref mut notepad) = self.notepad_window {
+                        let current = notepad.editor.document_id.clone();
+                        if current.as_deref() == Some(doc_id.as_str()) {
+                            notepad.refresh_collab();
+                            continue;
+                        }
+                        if notepad.editor.has_unsaved_changes {
+                            notepad.refresh_collab();
+                            continue;
+                        }
+                        match notepad.load_note(&doc_id) {
+                            Ok(_) => {
+                                self.document_ids =
+                                    crate::persistence::DocumentPersistence::list_documents()
+                                        .unwrap_or_default();
+                            }
+                            Err(e) => {
+                                self.show_error_toast(format!("Scratchpad bind failed: {}", e));
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    log::warn!("scratchpad bind: {}", e);
                 }
             }
         }

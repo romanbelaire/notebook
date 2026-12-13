@@ -1,9 +1,17 @@
 use glam::Vec2;
+use crate::persistence::{CollabFile, CollabPersistence};
 use crate::stylus::StylusEditor;
 use crate::ui::components::Renderable;
 use crate::ui::text_editor::TextEditor;
 use crate::ui::{TextInput, Button, NotepadModal, Toolbar};
 use crate::ui::chat_window::MentionEntry;
+use std::time::SystemTime;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotepadMode {
+    Editing,
+    Suggesting,
+}
 
 pub struct NotepadWindow {
     pub position: Vec2,
@@ -14,9 +22,14 @@ pub struct NotepadWindow {
     pub save_button: Button,
     pub open_button: Button,
     pub delete_button: Button,
+    pub mode_button: Button,
     pub toolbar: Toolbar,
     pub notepad_modal: NotepadModal,
     pub document_title: String,
+    pub mode: NotepadMode,
+    pub collab: CollabFile,
+    pub last_disk_mtime: Option<SystemTime>,
+    pub panel_scroll: f32,
     /// `@` mention picker (papers, shards, graphs, notepad docs).
     pub mention_popup_open: bool,
     pub mention_selected_index: usize,
@@ -52,6 +65,7 @@ impl NotepadWindow {
         let save_button = Button::new(Vec2::ZERO, icon_sz, "__save");
         let open_button = Button::new(Vec2::ZERO, icon_sz, "__open");
         let delete_button = Button::new(Vec2::ZERO, icon_sz, "__delete");
+        let mode_button = Button::new(Vec2::ZERO, Vec2::new(88.0, ICON_BTN), "Editing");
 
         // Toolbar (with drop shadow)
         let toolbar = Toolbar::new(Vec2::ZERO, size.x - padding * 2.0)
@@ -69,9 +83,14 @@ impl NotepadWindow {
             save_button,
             open_button,
             delete_button,
+            mode_button,
             toolbar,
             notepad_modal,
             document_title: "Untitled Note".to_string(),
+            mode: NotepadMode::Editing,
+            collab: CollabFile::default(),
+            last_disk_mtime: None,
+            panel_scroll: 0.0,
             mention_popup_open: false,
             mention_selected_index: 0,
             mention_filter: String::new(),
@@ -234,7 +253,8 @@ impl NotepadWindow {
         let top_rects = layout::stack_vertical(&content_rect, &top_heights, SPACING, 0.0);
 
         let title_row_rect = top_rects[0];
-        let actions_width = 4.0 * ICON_BTN + 3.0 * SPACING;
+        const MODE_BTN_W: f32 = 88.0;
+        let actions_width = 4.0 * ICON_BTN + MODE_BTN_W + 4.0 * SPACING;
         let title_left_w = (title_row_rect.width - actions_width - SPACING).max(0.0);
         let title_rect = Rect::new(
             title_row_rect.x,
@@ -248,26 +268,208 @@ impl NotepadWindow {
         let actions_row = Rect::new(actions_x, title_row_rect.y, actions_width, TITLE_ROW_HEIGHT);
         let icon_row_y = actions_row.y + (actions_row.height - ICON_BTN) * 0.5;
         let icon_hstack = Rect::new(actions_row.x, icon_row_y, actions_width, ICON_BTN);
-        let button_widths = [ICON_BTN, ICON_BTN, ICON_BTN, ICON_BTN];
+        let button_widths = [ICON_BTN, ICON_BTN, ICON_BTN, ICON_BTN, MODE_BTN_W];
         let button_rects = layout::stack_horizontal(&icon_hstack, &button_widths, SPACING, 0.0);
         Renderable::update_layout(&mut self.new_button, button_rects[0], None, None);
         Renderable::update_layout(&mut self.save_button, button_rects[1], None, None);
         Renderable::update_layout(&mut self.open_button, button_rects[2], None, None);
         Renderable::update_layout(&mut self.delete_button, button_rects[3], None, None);
+        Renderable::update_layout(&mut self.mode_button, button_rects[4], None, None);
+        self.mode_button.label = match self.mode {
+            NotepadMode::Editing => "Editing".to_string(),
+            NotepadMode::Suggesting => "Suggesting".to_string(),
+        };
 
         let toolbar_rect = top_rects[1];
         Renderable::update_layout(&mut self.toolbar, toolbar_rect, None, None);
 
         let editor_top = toolbar_rect.bottom() + SPACING;
         let editor_height = (content_rect.bottom() - editor_top).max(0.0);
+        let panel_w = if self.panel_visible() {
+            280.0_f32.min(content_rect.width * 0.35)
+        } else {
+            0.0
+        };
+        let editor_width = (content_rect.width - panel_w - if panel_w > 0.0 { SPACING } else { 0.0 }).max(0.0);
         let editor_rect = Rect::new(
             content_rect.x,
             editor_top,
-            content_rect.width,
+            editor_width,
             editor_height,
         );
         self.editor.position = editor_rect.position();
         self.editor.size = editor_rect.size();
+    }
+
+    pub fn panel_visible(&self) -> bool {
+        self.mode == NotepadMode::Suggesting
+            || !CollabPersistence::open_comments(&self.collab).is_empty()
+            || !CollabPersistence::pending_suggestions(&self.collab).is_empty()
+    }
+
+    pub fn panel_rect(&self) -> Option<crate::ui::core::Rect> {
+        if !self.panel_visible() {
+            return None;
+        }
+        use crate::ui::style;
+        let padding = style::padding::LARGE;
+        const SPACING: f32 = style::padding::SMALL;
+        let panel_w = 280.0_f32.min((self.size.x - padding * 2.0) * 0.35);
+        let editor_top = self.editor.position.y;
+        Some(crate::ui::core::Rect::new(
+            self.position.x + self.size.x - padding - panel_w,
+            editor_top,
+            panel_w,
+            self.editor.size.y,
+        ))
+    }
+
+    pub fn toggle_mode(&mut self) {
+        self.mode = match self.mode {
+            NotepadMode::Editing => NotepadMode::Suggesting,
+            NotepadMode::Suggesting => NotepadMode::Editing,
+        };
+        self.mode_button.label = match self.mode {
+            NotepadMode::Editing => "Editing".to_string(),
+            NotepadMode::Suggesting => "Suggesting".to_string(),
+        };
+        self.update_layout();
+    }
+
+    pub fn refresh_collab(&mut self) {
+        let Some(ref doc_id) = self.editor.document_id.clone() else {
+            self.collab = CollabFile::default();
+            self.last_disk_mtime = None;
+            return;
+        };
+        if let Ok(data) = CollabPersistence::load(doc_id) {
+            self.collab = data;
+        }
+        self.last_disk_mtime = CollabPersistence::document_mtime(doc_id);
+        self.update_layout();
+    }
+
+    /// Reload document + collab from disk when an agent (or another process) wrote them.
+    /// Skips when the editor has unsaved local edits (`dirty`).
+    pub fn poll_disk_reload(&mut self) -> bool {
+        let Some(ref doc_id) = self.editor.document_id.clone() else {
+            return false;
+        };
+        let Some(mtime) = CollabPersistence::document_mtime(doc_id) else {
+            return false;
+        };
+        if self.last_disk_mtime == Some(mtime) {
+            return false;
+        }
+        if self.editor.has_unsaved_changes {
+            // Still refresh collab-only so suggestions/comments appear.
+            if let Ok(data) = CollabPersistence::load(doc_id) {
+                self.collab = data;
+            }
+            self.last_disk_mtime = Some(mtime);
+            self.update_layout();
+            return false;
+        }
+        if self.editor.load_document(doc_id).is_ok() {
+            self.document_title = self.editor.document.metadata.title.clone();
+            self.title_input.text = self.document_title.clone();
+            self.title_input.cursor_position = self.title_input.text.chars().count();
+            self.refresh_collab();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn accept_suggestion_at(&mut self, index: usize) -> Result<(), Box<dyn std::error::Error>> {
+        let pending: Vec<String> = CollabPersistence::pending_suggestions(&self.collab)
+            .into_iter()
+            .map(|s| s.id.clone())
+            .collect();
+        let suggestion_id = pending.get(index).ok_or("suggestion index out of range")?;
+        self.apply_suggestion(suggestion_id, true)
+    }
+
+    pub fn reject_suggestion_at(&mut self, index: usize) -> Result<(), Box<dyn std::error::Error>> {
+        let pending: Vec<String> = CollabPersistence::pending_suggestions(&self.collab)
+            .into_iter()
+            .map(|s| s.id.clone())
+            .collect();
+        let suggestion_id = pending.get(index).ok_or("suggestion index out of range")?;
+        self.apply_suggestion(suggestion_id, false)
+    }
+
+    fn apply_suggestion(&mut self, suggestion_id: &str, accept: bool) -> Result<(), Box<dyn std::error::Error>> {
+        let doc_id = self.editor.document_id.clone().ok_or("no document")?;
+        let mut data = CollabPersistence::load(&doc_id)?;
+        let suggestion = data
+            .suggestions
+            .iter_mut()
+            .find(|s| s.id == suggestion_id)
+            .ok_or("suggestion not found")?;
+        if suggestion.status != "pending" {
+            return Err("suggestion not pending".into());
+        }
+        if accept {
+            let block_id = suggestion.block_id.clone();
+            let old_text = suggestion.old_text.clone();
+            let new_text = suggestion.new_text.clone();
+            let start = suggestion.start;
+            let end = suggestion.end;
+            suggestion.status = "accepted".to_string();
+            let block = self
+                .editor
+                .document
+                .get_block_mut(&block_id)
+                .ok_or("block not found")?;
+            let text = block.content.get_text().unwrap_or("").to_string();
+            let (s, e) = if end <= text.len() && text.get(start..end) == Some(old_text.as_str()) {
+                (start, end)
+            } else if let Some(idx) = text.find(&old_text) {
+                (idx, idx + old_text.len())
+            } else {
+                return Err("suggestion anchor no longer matches".into());
+            };
+            let mut replaced = String::new();
+            replaced.push_str(&text[..s]);
+            replaced.push_str(&new_text);
+            replaced.push_str(&text[e..]);
+            let text_mut = block
+                .content
+                .get_text_mut()
+                .ok_or("block has no editable text")?;
+            *text_mut = replaced;
+            self.editor.has_unsaved_changes = true;
+            self.editor.save()?;
+        } else {
+            suggestion.status = "rejected".to_string();
+        }
+        CollabPersistence::save(&doc_id, &mut data)?;
+        self.collab = data;
+        self.last_disk_mtime = CollabPersistence::document_mtime(&doc_id);
+        self.update_layout();
+        Ok(())
+    }
+
+    pub fn resolve_comment_at(&mut self, index: usize) -> Result<(), Box<dyn std::error::Error>> {
+        let open: Vec<String> = CollabPersistence::open_comments(&self.collab)
+            .into_iter()
+            .map(|c| c.id.clone())
+            .collect();
+        let comment_id = open.get(index).ok_or("comment index out of range")?;
+        let doc_id = self.editor.document_id.clone().ok_or("no document")?;
+        let mut data = CollabPersistence::load(&doc_id)?;
+        let comment = data
+            .comments
+            .iter_mut()
+            .find(|c| c.id == *comment_id)
+            .ok_or("comment not found")?;
+        comment.resolved = true;
+        CollabPersistence::save(&doc_id, &mut data)?;
+        self.collab = data;
+        self.last_disk_mtime = CollabPersistence::document_mtime(&doc_id);
+        self.update_layout();
+        Ok(())
     }
 
     pub fn contains(&self, pos: Vec2) -> bool {
@@ -341,6 +543,10 @@ impl NotepadWindow {
         self.document_title = "Untitled Note".to_string();
         self.title_input.text = "Untitled Note".to_string();
         self.title_input.cursor_position = self.title_input.text.chars().count();
+        self.collab = CollabFile::default();
+        self.last_disk_mtime = None;
+        self.panel_scroll = 0.0;
+        self.update_layout();
     }
 
     pub fn save_note(&mut self) -> Result<(), Box<dyn std::error::Error>> {
@@ -369,6 +575,7 @@ impl NotepadWindow {
         self.document_title = self.editor.document.metadata.title.clone();
         self.title_input.text = self.document_title.clone();
         self.title_input.cursor_position = self.title_input.text.chars().count();
+        self.refresh_collab();
         Ok(())
     }
 
@@ -464,6 +671,61 @@ impl NotepadWindow {
         if self.delete_button.contains(pos) {
             return NotepadHit::DeleteButton;
         }
+        if self.mode_button.contains(pos) {
+            return NotepadHit::ModeButton;
+        }
+
+        if let Some(panel) = self.panel_rect() {
+            if panel.contains_point(pos) {
+                const ROW: f32 = 72.0;
+                const BTN_H: f32 = 22.0;
+                let mut y = panel.y + 8.0 - self.panel_scroll;
+                let pending = CollabPersistence::pending_suggestions(&self.collab);
+                for (i, _) in pending.iter().enumerate() {
+                    let row = crate::ui::core::Rect::new(panel.x + 8.0, y, panel.width - 16.0, ROW);
+                    if row.contains_point(pos) {
+                        let accept = crate::ui::core::Rect::new(
+                            row.x + 8.0,
+                            row.y + ROW - BTN_H - 6.0,
+                            64.0,
+                            BTN_H,
+                        );
+                        let reject = crate::ui::core::Rect::new(
+                            accept.x + 72.0,
+                            accept.y,
+                            64.0,
+                            BTN_H,
+                        );
+                        if accept.contains_point(pos) {
+                            return NotepadHit::AcceptSuggestion(i);
+                        }
+                        if reject.contains_point(pos) {
+                            return NotepadHit::RejectSuggestion(i);
+                        }
+                        return NotepadHit::CollabPanel;
+                    }
+                    y += ROW + 8.0;
+                }
+                let comments = CollabPersistence::open_comments(&self.collab);
+                for (i, _) in comments.iter().enumerate() {
+                    let row = crate::ui::core::Rect::new(panel.x + 8.0, y, panel.width - 16.0, 56.0);
+                    if row.contains_point(pos) {
+                        let resolve = crate::ui::core::Rect::new(
+                            row.x + 8.0,
+                            row.y + 56.0 - BTN_H - 6.0,
+                            72.0,
+                            BTN_H,
+                        );
+                        if resolve.contains_point(pos) {
+                            return NotepadHit::ResolveComment(i);
+                        }
+                        return NotepadHit::CollabPanel;
+                    }
+                    y += 56.0 + 8.0;
+                }
+                return NotepadHit::CollabPanel;
+            }
+        }
 
         // Check toolbar
         if let Some(button) = self.toolbar.hit_test(pos) {
@@ -488,8 +750,13 @@ pub enum NotepadHit {
     SaveButton,
     OpenButton,
     DeleteButton,
+    ModeButton,
     ToolbarButton(crate::ui::ToolbarButton),
     Editor,
+    CollabPanel,
+    AcceptSuggestion(usize),
+    RejectSuggestion(usize),
+    ResolveComment(usize),
     Modal,
     ModalClose,
     ModalImport,

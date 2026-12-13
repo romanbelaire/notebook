@@ -16,6 +16,9 @@ class Shard:
     parent_ids: list[str]
     created_at: float
     visible: bool = True
+    # Per-message visibility for turn shards; only meaningful when visible is True.
+    user_visible: bool = True
+    assistant_visible: bool = True
     metadata: dict[str, Any] | None = None
     # Turn shard
     user_content: str | None = None
