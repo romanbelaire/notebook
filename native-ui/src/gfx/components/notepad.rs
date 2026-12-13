@@ -177,9 +177,107 @@ pub fn render_notepad(renderer: &mut Renderer, app: &App, vertices: &mut Vec<Ver
         Renderable::render(&notepad.save_button, renderer, app, vertices, None);
         Renderable::render(&notepad.open_button, renderer, app, vertices, None);
         Renderable::render(&notepad.delete_button, renderer, app, vertices, None);
+        Renderable::render(&notepad.mode_button, renderer, app, vertices, None);
         renderer.pop_parent();
 
         Renderable::render(&notepad.toolbar, renderer, app, vertices, None);
+
+        if let Some(panel) = notepad.panel_rect() {
+            renderer.queue_shadow(&panel, style::corner_radius::SMALL, &elevation::LOW());
+            let panel_bg = Quad {
+                position: panel.position(),
+                size: panel.size(),
+                color: style::bg::SECONDARY(),
+                corner_radius: style::corner_radius::SMALL,
+                bubble_effect: false,
+                slider_effect: false,
+            };
+            vertices.extend_from_slice(&panel_bg.to_vertices());
+
+            let mut y = panel.y + 8.0 - notepad.panel_scroll;
+            let pending = crate::persistence::CollabPersistence::pending_suggestions(&notepad.collab);
+            for (i, suggestion) in pending.iter().enumerate() {
+                let row = Rect::new(panel.x + 8.0, y, panel.width - 16.0, 72.0);
+                let row_bg = Quad {
+                    position: row.position(),
+                    size: row.size(),
+                    color: style::bg::PRIMARY(),
+                    corner_radius: style::corner_radius::SMALL,
+                    bubble_effect: false,
+                    slider_effect: false,
+                };
+                vertices.extend_from_slice(&row_bg.to_vertices());
+                let preview = format!(
+                    "Suggest: \"{}\" → \"{}\"",
+                    truncate_ui(&suggestion.old_text, 28),
+                    truncate_ui(&suggestion.new_text, 28)
+                );
+                let mut title = Text::new_for_render(&preview)
+                    .with_font_size(style::font_size::SMALL)
+                    .with_color(style::text::PRIMARY())
+                    .with_alignment(TextAlignment::Left);
+                let text_rect = Rect::new(row.x + 8.0, row.y + 6.0, row.width - 16.0, 28.0);
+                title.update_layout(text_rect, None, None);
+                let cid = format!("notepad_suggest_{}", i);
+                renderer.push_parent(cid.clone());
+                renderer.validate_component(&cid, Some("notepad"), "SuggestionRow");
+                title.render(renderer, app, vertices, None);
+                renderer.pop_parent();
+
+                let accept = Rect::new(row.x + 8.0, row.y + 72.0 - 28.0, 64.0, 22.0);
+                let reject = Rect::new(accept.x + 72.0, accept.y, 64.0, 22.0);
+                draw_chip(renderer, vertices, &accept, "Accept", style::highlight::SELECTION());
+                draw_chip(renderer, vertices, &reject, "Reject", style::bg::PRIMARY());
+                let mut accept_t = Text::new_for_render("Accept")
+                    .with_font_size(style::font_size::SMALL)
+                    .with_color(style::text::PRIMARY())
+                    .with_alignment(TextAlignment::Center);
+                accept_t.update_layout(accept, None, None);
+                accept_t.render(renderer, app, vertices, None);
+                let mut reject_t = Text::new_for_render("Reject")
+                    .with_font_size(style::font_size::SMALL)
+                    .with_color(style::text::PRIMARY())
+                    .with_alignment(TextAlignment::Center);
+                reject_t.update_layout(reject, None, None);
+                reject_t.render(renderer, app, vertices, None);
+                y += 80.0;
+            }
+
+            let comments = crate::persistence::CollabPersistence::open_comments(&notepad.collab);
+            for (i, comment) in comments.iter().enumerate() {
+                let row = Rect::new(panel.x + 8.0, y, panel.width - 16.0, 56.0);
+                let row_bg = Quad {
+                    position: row.position(),
+                    size: row.size(),
+                    color: style::bg::PRIMARY(),
+                    corner_radius: style::corner_radius::SMALL,
+                    bubble_effect: false,
+                    slider_effect: false,
+                };
+                vertices.extend_from_slice(&row_bg.to_vertices());
+                let body = format!("{}: {}", comment.author, truncate_ui(&comment.body, 48));
+                let mut body_t = Text::new_for_render(&body)
+                    .with_font_size(style::font_size::SMALL)
+                    .with_color(style::text::PRIMARY())
+                    .with_alignment(TextAlignment::Left);
+                let text_rect = Rect::new(row.x + 8.0, row.y + 6.0, row.width - 16.0, 24.0);
+                body_t.update_layout(text_rect, None, None);
+                let cid = format!("notepad_comment_{}", i);
+                renderer.push_parent(cid.clone());
+                renderer.validate_component(&cid, Some("notepad"), "CommentRow");
+                body_t.render(renderer, app, vertices, None);
+                renderer.pop_parent();
+                let resolve = Rect::new(row.x + 8.0, row.y + 56.0 - 28.0, 72.0, 22.0);
+                draw_chip(renderer, vertices, &resolve, "Resolve", style::highlight::SELECTION());
+                let mut resolve_t = Text::new_for_render("Resolve")
+                    .with_font_size(style::font_size::SMALL)
+                    .with_color(style::text::PRIMARY())
+                    .with_alignment(TextAlignment::Center);
+                resolve_t.update_layout(resolve, None, None);
+                resolve_t.render(renderer, app, vertices, None);
+                y += 64.0;
+            }
+        }
 
         if notepad.mention_popup_open {
             if let Some(rect) = notepad.mention_popup_rect() {
@@ -264,4 +362,31 @@ pub fn render_notepad(renderer: &mut Renderer, app: &App, vertices: &mut Vec<Ver
         renderer.set_composite_layer(CompositeLayer::MainContent);
         Renderable::render(&NOTEPAD_EDITOR_VIEWPORT, renderer, app, vertices, None);
     }
+}
+
+fn truncate_ui(s: &str, max_chars: usize) -> String {
+    let count = s.chars().count();
+    if count <= max_chars {
+        return s.to_string();
+    }
+    let truncated: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+    format!("{}…", truncated)
+}
+
+fn draw_chip(
+    _renderer: &mut Renderer,
+    vertices: &mut Vec<Vertex>,
+    rect: &Rect,
+    _label: &str,
+    color: Vec4,
+) {
+    let chip = Quad {
+        position: rect.position(),
+        size: rect.size(),
+        color,
+        corner_radius: style::corner_radius::SMALL,
+        bubble_effect: false,
+        slider_effect: false,
+    };
+    vertices.extend_from_slice(&chip.to_vertices());
 }

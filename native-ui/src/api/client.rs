@@ -758,5 +758,56 @@ impl ApiClient {
         }
         Ok(response.json().await?)
     }
+
+    /// Activate a graph session (binds scratchpad for MCP agents).
+    pub async fn activate_graph(&self, graph_id: &str) -> Result<serde_json::Value> {
+        let url = format!("{}/graph/{}/activate", self.base_url, graph_id);
+        let response = self
+            .client
+            .post(&url)
+            .json(&serde_json::json!({}))
+            .send()
+            .await?;
+        let status = response.status();
+        if !status.is_success() {
+            let error_text = response.text().await.unwrap_or_else(|_| "Unknown error".to_string());
+            anyhow::bail!("API error {}: {}", status, error_text);
+        }
+        Ok(response.json().await?)
+    }
+
+    /// Ensure/return the scratchpad document id for a graph.
+    pub async fn scratchpad_document_id(&self, graph_id: &str) -> Result<String> {
+        let url = format!(
+            "{}/graph/{}/scratchpad/document_id",
+            self.base_url, graph_id
+        );
+        let response = self.client.get(&url).send().await?;
+        let status = response.status();
+        if !status.is_success() {
+            let error_text = response.text().await.unwrap_or_else(|_| "Unknown error".to_string());
+            anyhow::bail!("API error {}: {}", status, error_text);
+        }
+        let body: serde_json::Value = response.json().await?;
+        let doc_id = body["document_id"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("missing document_id"))?
+            .to_string();
+        Ok(doc_id)
+    }
+
+    pub async fn notepad_collab(&self, path: &str, graph_id: Option<&str>) -> Result<serde_json::Value> {
+        let mut url = format!("{}/notepad/collab?path={}", self.base_url, path);
+        if let Some(gid) = graph_id {
+            url.push_str(&format!("&graph_id={}", gid));
+        }
+        let response = self.client.get(&url).send().await?;
+        let status = response.status();
+        if !status.is_success() {
+            let error_text = response.text().await.unwrap_or_else(|_| "Unknown error".to_string());
+            anyhow::bail!("API error {}: {}", status, error_text);
+        }
+        Ok(response.json().await?)
+    }
 }
 

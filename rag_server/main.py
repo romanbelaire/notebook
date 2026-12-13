@@ -1625,6 +1625,11 @@ async def serve_paper(filename: str):
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
+from rag_server.harness_routes import register_harness_routes
+
+register_harness_routes(app)
+
+
 # Debug: Print all registered routes on startup
 if __name__ == "__main__":
     print("=== REGISTERED ROUTES ===")
