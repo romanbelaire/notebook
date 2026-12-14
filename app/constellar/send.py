@@ -17,10 +17,12 @@ from app.constellar.compiler import compile
 from app.constellar.models import ActiveState, ConversationGraph, Shard
 from app.constellar.storage import append_snapshot, load_graph, save_graph
 from app.constellar.tokens import count_tokens
+from app.harness.context_builder import ToolSpec, build_context_pack
 from app.harness.critic import get_critic, heuristic_shortlist
 from app.harness.event_log import get_event_log
 from app.harness.schema import PolicyMeta
 from app.metadata_db import get_chunk_texts_for_paper, get_connection
+from app.tools.schemas import CLAUDE_FETCH_TOOLS
 
 _harness_log = logging.getLogger("harness.send")
 
@@ -292,6 +294,7 @@ def send(
     # Soft critic rank of packing variants (path / retrieval / mentions). Low-risk:
     # does not strip packed context; logs scores + which variant ranks top.
     ranked_pack: dict[str, Any] | None = None
+    top_tools: list[str] = []
     if harness_rank:
         candidates = heuristic_shortlist(
             compiled_shard_ids=compiled_shard_ids,
@@ -326,6 +329,8 @@ def send(
                 ),
             )
         top = scores[0]
+        top_cand = next(c for c in candidates if c.set_id == top.set_id)
+        top_tools = list(top_cand.tools)
         ranked_pack = {
             "top_set_id": top.set_id,
             "top_v": top.v,
@@ -340,6 +345,31 @@ def send(
             top.cold_start,
         )
 
+    # Context builder: bucket ledger + defer/trim under budget (before complete_messages).
+    catalog_by_name = {t["name"]: t for t in CLAUDE_FETCH_TOOLS}
+    tools_selected: list[ToolSpec] = []
+    for name in top_tools:
+        if name not in catalog_by_name:
+            raise ValueError(f"critic selected unknown tool {name!r} not in catalog")
+        tools_selected.append(ToolSpec(tool_id=name, schema=catalog_by_name[name]))
+    if provider not in ("local", "openai"):
+        raise ValueError(f"Unknown provider: {provider}")
+    pack_plan = build_context_pack(
+        messages,
+        budget_total=model_token_limit,
+        provider=provider,
+        model_id=model_id,
+        tools_selected=tools_selected,
+    )
+    messages = pack_plan.messages
+    policy = PolicyMeta(
+        critic_ckpt=policy.critic_ckpt,
+        heuristic=policy.heuristic,
+        allowlist_rev=policy.allowlist_rev,
+        builder_rev=pack_plan.builder_rev,
+        tokenizer_id=pack_plan.tokenizer_id,
+    )
+
     packed_keys = list(compiled_shard_ids)
     if contexts:
         packed_keys.extend(f"rag:{i}" for i in range(len(contexts)))
@@ -349,14 +379,22 @@ def send(
         "context_pack",
         session_id=session,
         step_id=step_id,
-        payload={
-            "packed_keys": packed_keys,
-            "n_messages": len(messages),
-            "rank": ranked_pack,
-            # Today pack remains path∪retrieval∪mentions; rank is advisory until tools exist.
-            "pack_mode": "compile_retrieve_mentions",
-        },
+        payload=pack_plan.to_log_payload(
+            packed_keys=packed_keys,
+            rank=ranked_pack,
+            pack_mode="compile_retrieve_mentions+context_builder",
+        ),
         policy=policy,
+    )
+    _harness_log.info(
+        "context_pack step_id=%s used=%s free=%s buffer=%s in_pack=%s deferred=%s compacted=%s",
+        step_id,
+        pack_plan.ledger.used,
+        pack_plan.ledger.free_space,
+        pack_plan.ledger.autocompact_buffer,
+        pack_plan.tool_ids_in_pack(),
+        pack_plan.tool_ids_deferred(),
+        pack_plan.compacted,
     )
 
     token_count = count_tokens(messages, provider, model_id=model_id)
