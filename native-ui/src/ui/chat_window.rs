@@ -84,6 +84,13 @@ impl ConstellationView {
         self.scale = 1.0;
     }
 
+    /// Affix to the zoomed-in thread view: jump to 1:1 immediately so macro
+    /// hit-testing / rendering ends on this frame (scale_animated threshold).
+    pub fn zoom_to_thread_view(&mut self) {
+        self.scale = 1.0;
+        self.scale_animated = 1.0;
+    }
+
     /// Pan the camera by a delta in screen space. Converts to world space using scale.
     pub fn pan(&mut self, screen_delta: Vec2) {
         let world_delta = screen_delta / self.scale_animated;
@@ -1206,7 +1213,8 @@ impl ChatWindow {
             if self.constellation_macro_active() {
                 let mut best: Option<(String, f32)> = None;
                 let dot_r = crate::ui::style::constellation::MACRO_NODE_RADIUS_PX * scale;
-                let hit_r = dot_r + crate::ui::style::constellation::MACRO_NODE_HIT_RADIUS_PAD_PX * scale;
+                // Pad is screen-space so hit targets stay usable at MIN_SCALE.
+                let hit_r = dot_r + crate::ui::style::constellation::MACRO_NODE_HIT_RADIUS_PAD_PX;
                 for (id, node) in &graph_state.nodes {
                     let center_world = node.position + node.size * 0.5;
                     let center_screen = self.constellation_view.world_to_screen(center_world);
