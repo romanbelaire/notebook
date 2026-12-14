@@ -983,9 +983,25 @@ def graph_send(graph_id: str, payload: GraphSendRequest):
             "agent": agent,
         }
 
-    rag = _get_rag(model_id) if payload.provider == "local" else None
     retrieval = _get_retrieval().retrieve  # (query, k) -> list of (text, meta); used for RAG
     try:
+        # Local HF init was previously outside this try and escaped as an ASGI 500.
+        if payload.provider == "local":
+            try:
+                rag = _get_rag(model_id)
+            except FileNotFoundError as exc:
+                logger.warning("graph_send: local model unavailable %s", exc)
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"{exc} "
+                        "Set a HuggingFace token (Settings → HF token / HF_API_TOKEN / hf_api.txt), "
+                        "switch Provider to OpenAI, or pick an Agent (Claude Code / Codex / Cursor) "
+                        "from the composer + menu."
+                    ),
+                ) from exc
+        else:
+            rag = None
         response, new_leaf_id, token_count, contexts, citations = constellar_send(
             graph_id,
             payload.current_leaf_id,
@@ -1003,12 +1019,17 @@ def graph_send(graph_id: str, payload: GraphSendRequest):
             session_id=graph_id,
             harness_rank=True,
         )
+    except HTTPException:
+        raise
     except TokenLimitExceeded as exc:
         logger.warning("graph_send: token limit exceeded count=%s limit=%s", exc.count, exc.limit)
         raise HTTPException(
             status_code=400,
             detail=f"Token count {exc.count} exceeds limit {exc.limit}",
         ) from exc
+    except FileNotFoundError as exc:
+        logger.warning("graph_send: missing file/credential %s", exc)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except (ValueError, GraphValidationError) as exc:
         logger.warning("graph_send: validation/value error %s", exc)
         raise HTTPException(status_code=400, detail=str(exc)) from exc

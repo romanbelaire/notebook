@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-14 (America/New_York)
 
-Notebook Settings → **Agent** cycles **Built-in → Claude Code → Codex → Cursor**.  
+Composer **+** menu (and Settings → **Agent**) pick **Built-in → Claude Code → Codex → Cursor**.  
 Built-in keeps the existing Local / OpenAI model path. The other three spawn a headless CLI on each chat send so you do not open those apps first.
 
 Backend: `app/harness/agents.py` via `POST /graph/{id}/send` (`agent` field).  

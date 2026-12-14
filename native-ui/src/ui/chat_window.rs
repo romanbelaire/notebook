@@ -433,6 +433,7 @@ impl ChatWindow {
             id: None,
             label: "All papers".to_string(),
             slash_name: None,
+            agent_id: None,
         });
 
         let mut system_prompt_dropdown = Dropdown::new(
@@ -1978,6 +1979,7 @@ impl ChatWindow {
                     id: None,
                     label: format!("{} — {}", p.name, preview),
                     slash_name: Some(p.name.clone()),
+                    agent_id: None,
                 });
             }
         }
