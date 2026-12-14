@@ -15,9 +15,10 @@ pub struct SettingsState {
 }
 ```
 
-`agent` is the headless CLI picker (not the model provider). Click the Agent
-row in Settings to cycle. Non-builtin values are sent on
-`POST /graph/{id}/send` and spawn that CLI (`app/harness/agents.py`).
+`agent` is the headless CLI picker (not the model provider). Pick it from the
+composer **+** menu (or click the Agent row in Settings to cycle). Non-builtin
+values are sent on `POST /graph/{id}/send` and spawn that CLI
+(`app/harness/agents.py`).
 
 See [Agent CLIs](../../guides/agent-clis.md).
 

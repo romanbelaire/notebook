@@ -76,6 +76,7 @@ impl SettingsWindow {
                 id: Some(i as i32),
                 label: (*label).to_string(),
                 slash_name: None,
+                agent_id: None,
             });
         }
         let idx = crate::ui::theme::theme_index_for_id(theme_id);

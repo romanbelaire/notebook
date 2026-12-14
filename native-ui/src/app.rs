@@ -338,6 +338,52 @@ fn notepad_documents_for_mentions() -> Vec<(String, String)> {
         .collect()
 }
 
+/// Rebuild composer "+" menu: agent picker rows, then context-pool collections.
+fn fill_composer_plus_menu(dropdown: &mut crate::ui::Dropdown, current_agent: &str) {
+    let collection_rows: Vec<(Option<i32>, String)> = dropdown
+        .items
+        .iter()
+        .filter(|item| item.agent_id.is_none())
+        .map(|item| (item.id, item.label.clone()))
+        .collect();
+    let rows = if collection_rows.is_empty() {
+        vec![(None, "All papers".to_string())]
+    } else {
+        collection_rows
+    };
+    fill_composer_plus_menu_with_collections(dropdown, current_agent, &rows);
+}
+
+fn fill_composer_plus_menu_with_collections(
+    dropdown: &mut crate::ui::Dropdown,
+    current_agent: &str,
+    collection_rows: &[(Option<i32>, String)],
+) {
+    dropdown.items.clear();
+    for agent_id in crate::state::settings::AGENT_IDS {
+        let selected = *agent_id == current_agent;
+        let mark = if selected { "✓ " } else { "   " };
+        dropdown.items.push(crate::ui::DropdownItem {
+            id: None,
+            label: format!(
+                "{}Agent: {}",
+                mark,
+                crate::state::settings::agent_label(agent_id)
+            ),
+            slash_name: None,
+            agent_id: Some((*agent_id).to_string()),
+        });
+    }
+    for (id, label) in collection_rows {
+        dropdown.items.push(crate::ui::DropdownItem {
+            id: *id,
+            label: label.clone(),
+            slash_name: None,
+            agent_id: None,
+        });
+    }
+}
+
 /// Node id for focus-on-release when clicking a shard (card) in the constellation.
 fn constellation_hit_node_id(hit: &crate::ui::chat_window::ChatHit) -> Option<String> {
     use crate::ui::chat_window::ChatHit;
@@ -2157,11 +2203,42 @@ impl App {
                             }
                             crate::ui::chat_window::ChatHit::ContextPoolButton => {
                                 chat.system_prompt_dropdown.close();
+                                let opening = !chat.context_pool_dropdown.is_open;
+                                if opening {
+                                    fill_composer_plus_menu(
+                                        &mut chat.context_pool_dropdown,
+                                        &self.settings_state.agent,
+                                    );
+                                }
                                 chat.context_pool_dropdown.toggle();
                                 return; // Consume click - something clickable was hit
                             }
                             crate::ui::chat_window::ChatHit::ContextPoolItem(index) => {
                                 chat.system_prompt_dropdown.close();
+                                let agent_pick = chat
+                                    .context_pool_dropdown
+                                    .items
+                                    .get(index)
+                                    .and_then(|item| item.agent_id.clone());
+                                if let Some(agent_id) = agent_pick {
+                                    chat.context_pool_dropdown.close();
+                                    fill_composer_plus_menu(
+                                        &mut chat.context_pool_dropdown,
+                                        &agent_id,
+                                    );
+                                    self.settings_state.update_agent(agent_id.clone());
+                                    use crate::persistence::SettingsPersistence;
+                                    if let Err(e) =
+                                        SettingsPersistence::save_settings(&self.settings_state)
+                                    {
+                                        eprintln!("Failed to save settings: {}", e);
+                                    }
+                                    self.show_success_toast(format!(
+                                        "Agent: {}",
+                                        crate::state::settings::agent_label(&agent_id)
+                                    ));
+                                    return;
+                                }
                                 chat.context_pool_dropdown.select(index);
                                 let collection_id = chat.context_pool_dropdown.get_selected_id();
                                 self.propagate_context_pool_selection(collection_id);
@@ -2492,18 +2569,18 @@ impl App {
                             }
                             crate::ui::chat_window::ChatHit::ConstellationNode(node_id) => {
                                 if self.click_count == 2 {
+                                    // Affix thread: focus this leaf in the zoomed-in chat view
+                                    // (same path as context-menu "Affix thread" / Center).
+                                    self.graph_state.set_current_leaf(node_id.clone());
+                                    if let Some(node) = self.graph_state.get_node(&node_id) {
+                                        let center = node.position + node.size * 0.5;
+                                        chat.constellation_view.center_camera_on(center);
+                                        chat.constellation_view.reset_zoom_to_normal();
+                                    }
                                     if chat.constellation_macro_active() {
-                                        self.graph_state.set_current_leaf(node_id.clone());
-                                        if let Some(node) = self.graph_state.get_node(&node_id) {
-                                            let center = node.position + node.size * 0.5;
-                                            chat.constellation_view.center_camera_on(center);
-                                            chat.constellation_view.reset_zoom_to_normal();
-                                        }
                                         chat.macro_selected_node_ids.clear();
                                         chat.macro_selected_node_ids.insert(node_id.clone());
                                         chat.macro_selection_anchor = Some(node_id.clone());
-                                    } else if let Some(node) = self.graph_state.get_node(&node_id) {
-                                        self.shard_modal.open(node_id.clone(), node.shard.clone());
                                     }
                                 } else {
                                     if chat.constellation_macro_active()
@@ -9063,25 +9140,22 @@ impl App {
         while let Ok(result) = self.collections_receiver.try_recv() {
             match result {
                 Ok(collections) => {
-                    // Update chat window context pool dropdown
+                    // Update chat window composer + menu (agents + context pool).
+                    let collection_rows: Vec<(Option<i32>, String)> = std::iter::once((
+                        None,
+                        "All papers".to_string(),
+                    ))
+                    .chain(collections.iter().map(|c| (Some(c.id), c.name.clone())))
+                    .collect();
+                    let agent = self.settings_state.agent_for_send();
                     if let Some(ref mut chat) = self.chat_window {
-                        chat.context_pool_dropdown.items.clear();
-                        // Add "All papers" option first
-                        chat.context_pool_dropdown.items.push(crate::ui::DropdownItem {
-                            id: None,
-                            label: "All papers".to_string(),
-                            slash_name: None,
-                        });
-
-                        for collection in &collections {
-                            chat.context_pool_dropdown.items.push(crate::ui::DropdownItem {
-                                id: Some(collection.id),
-                                label: collection.name.clone(),
-                                slash_name: None,
-                            });
-                        }
-                        // Sync selected_index with selected_collection_id after all items are added
-                        chat.context_pool_dropdown.set_selected_by_id(chat.selected_collection_id);
+                        fill_composer_plus_menu_with_collections(
+                            &mut chat.context_pool_dropdown,
+                            &agent,
+                            &collection_rows,
+                        );
+                        chat.context_pool_dropdown
+                            .set_selected_by_id(chat.selected_collection_id);
                     }
                     
                     // Update library window collections list

@@ -30,6 +30,8 @@ pub struct DropdownItem {
     pub label: String,
     /// Slash palette: matched prompt name for insertion after selection.
     pub slash_name: Option<String>,
+    /// Composer + menu: headless agent id (builtin | claude_code | codex | cursor).
+    pub agent_id: Option<String>,
 }
 
 impl Dropdown {
@@ -122,8 +124,11 @@ impl Dropdown {
         if let Some(id) = collection_id {
             self.selected_index = self.items.iter().position(|item| item.id == Some(id));
         } else {
-            // "All papers" is selected (id is None)
-            self.selected_index = self.items.iter().position(|item| item.id.is_none());
+            // "All papers" is selected (id is None, not an agent row).
+            self.selected_index = self
+                .items
+                .iter()
+                .position(|item| item.id.is_none() && item.agent_id.is_none());
         }
     }
 

@@ -94,7 +94,7 @@ pub fn render_chat_window(renderer: &mut Renderer, app: &App, vertices: &mut Vec
                             &[
                                 "Hide from pack",
                                 "Pin to insights",
-                                "Center",
+                                "Affix thread",
                                 "Open in modal",
                                 "Copy message",
                                 "Dim only (keeps in pack)",
@@ -874,7 +874,7 @@ pub fn render_chat_window(renderer: &mut Renderer, app: &App, vertices: &mut Vec
                 context_pool_rect.x + context_pool_rect.width / 2.0 - icon_size / 2.0,
                 context_pool_rect.y + context_pool_rect.height / 2.0 - icon_size / 2.0,
             );
-            renderer.queue_icon(icon_names::BOOK, icon_pos, icon_size, style::text::PRIMARY());
+            renderer.queue_icon(icon_names::PLUS, icon_pos, icon_size, style::text::PRIMARY());
 
             use crate::ui::components::Renderable;
             renderer.push_parent("chat_context_pool_dropdown".to_string());
