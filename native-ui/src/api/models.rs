@@ -367,10 +367,17 @@ pub struct GraphSendRequest {
     pub system_prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<GraphMention>,
+    /// Headless agent CLI: builtin | claude_code | codex | cursor.
+    #[serde(default = "graph_send_default_agent")]
+    pub agent: String,
 }
 
 fn graph_send_default_provider() -> String {
     "local".to_string()
+}
+
+fn graph_send_default_agent() -> String {
+    "builtin".to_string()
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -230,6 +230,13 @@ def register_harness_routes(app) -> None:
         except KeyError as exc:
             raise _http(exc) from exc
 
+    @app.get("/harness/agents")
+    def harness_agents():
+        """Which headless agent CLIs are on PATH (Claude Code / Codex / Cursor)."""
+        from app.harness.agents import agent_status
+
+        return agent_status()
+
     @app.get("/harness/context")
     def harness_context(graph_id: Optional[str] = None, record: bool = False):
         try:

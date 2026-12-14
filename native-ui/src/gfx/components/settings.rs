@@ -50,6 +50,11 @@ pub fn render_settings(renderer: &mut Renderer, app: &App, vertices: &mut Vec<Ve
 
     let mut section_stack = SectionStack::new(SECTION_SPACING);
 
+    let mut agent_section = Section::new("Agent".to_string(), 40.0);
+    agent_section.item_count = 3;
+    agent_section.title_height = 40.0;
+    section_stack.add_section(agent_section);
+
     let model_item_count = if is_openai { 5 } else { 6 };
     let mut model_section = Section::new("Model Settings".to_string(), 40.0);
     model_section.item_count = model_item_count;
@@ -102,6 +107,32 @@ pub fn render_settings(renderer: &mut Renderer, app: &App, vertices: &mut Vec<Ve
 
         match section_idx {
             0 => {
+                let agent_label = crate::state::settings::agent_label(&app_ref.settings_state.agent);
+                settings.agent_settings_stack = VStack::new(10.0, 0.0);
+                settings.agent_settings_stack.add_text_styled(
+                    "Agent:",
+                    style::font_size::NORMAL,
+                    style::text::SECONDARY(),
+                    TextAlignment::Left,
+                );
+                settings.agent_settings_stack.add_text_styled(
+                    agent_label,
+                    style::font_size::NORMAL,
+                    style::text::PRIMARY(),
+                    TextAlignment::Left,
+                );
+                settings.agent_settings_stack.add_text_styled(
+                    "Click to cycle. Claude Code / Codex / Cursor spawn headless on send.",
+                    style::font_size::SMALL,
+                    style::text::SECONDARY(),
+                    TextAlignment::Left,
+                );
+                renderer.push_parent(section_parent_id.clone());
+                settings.agent_settings_stack.update_layout(content_area, None, None);
+                settings.agent_settings_stack.render(renderer, app_ref, vertices, None);
+                renderer.pop_parent();
+            }
+            1 => {
                 let provider_label = if is_openai { "OpenAI" } else { "Local model" };
                 let mut model_id_input = settings.model_id_input.clone();
                 model_id_input.cursor_visible = cursor_visible;
@@ -139,7 +170,7 @@ pub fn render_settings(renderer: &mut Renderer, app: &App, vertices: &mut Vec<Ve
                 settings.model_settings_stack.render(renderer, app_ref, vertices, None);
                 renderer.pop_parent();
             }
-            1 => {
+            2 => {
                 settings.generation_settings_stack = VStack::new(10.0, 0.0);
                 settings.generation_settings_stack.add_text_styled(
                     "Named prompts: type /name in chat, then your message.",
@@ -163,7 +194,7 @@ pub fn render_settings(renderer: &mut Renderer, app: &App, vertices: &mut Vec<Ve
                 settings.manage_system_prompts_button.render(renderer, app_ref, vertices, None);
                 renderer.pop_parent();
             }
-            2 => {
+            3 => {
                 let label_rect = Rect::new(content_area.x, content_area.y, content_area.width, 22.0);
                 let mut theme_label = Text::new_for_render("Theme:")
                     .with_font_size(style::font_size::NORMAL)

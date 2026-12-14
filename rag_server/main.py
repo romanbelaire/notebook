@@ -523,6 +523,8 @@ class GraphSendRequest(BaseModel):
     model_token_limit: int = 128000
     system_prompt: Optional[str] = None
     mentions: List[GraphMention] = Field(default_factory=list)
+    # Headless agent CLI (not the model provider). builtin = Local/OpenAI path.
+    agent: Literal["builtin", "claude_code", "codex", "cursor"] = "builtin"
 
 
 class HarnessTaskStartRequest(BaseModel):
@@ -908,6 +910,9 @@ _DEFAULT_LOCAL_MODEL_ID = os.getenv("CONSTELLAR_DEFAULT_MODEL_ID", "meta-llama/L
 @app.post("/graph/{graph_id}/send")
 def graph_send(graph_id: str, payload: GraphSendRequest):
     """Send flow: compile, check tokens, complete, persist one turn shard, snapshot. Returns response, new_leaf_id, token_count."""
+    from app.harness.agents import normalize_agent, run_agent_turn
+
+    agent = normalize_agent(payload.agent)
     model_id = payload.model_id
     if payload.provider == "local":
         if not model_id or not model_id.strip():
@@ -917,9 +922,10 @@ def graph_send(graph_id: str, payload: GraphSendRequest):
                 model_id,
             )
     logger.info(
-        "graph_send: graph_id=%s current_leaf_id=%r provider=%s model_id=%s openai_model=%s temperature=%s max_tokens=%s model_token_limit=%s user_draft_len=%s",
+        "graph_send: graph_id=%s current_leaf_id=%r agent=%s provider=%s model_id=%s openai_model=%s temperature=%s max_tokens=%s model_token_limit=%s user_draft_len=%s",
         graph_id,
         payload.current_leaf_id,
+        agent,
         payload.provider,
         model_id,
         payload.openai_model,
@@ -933,10 +939,41 @@ def graph_send(graph_id: str, payload: GraphSendRequest):
     except KeyError as exc:
         logger.warning("graph_send: graph not found graph_id=%s %s", graph_id, exc)
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    mention_dicts = [m.model_dump(exclude_none=True) for m in payload.mentions]
+
+    if agent != "builtin":
+        try:
+            response, new_leaf_id, token_count = run_agent_turn(
+                graph_id,
+                payload.current_leaf_id,
+                payload.user_draft,
+                agent,
+                system_prompt=payload.system_prompt,
+                mentions=mention_dicts or None,
+                retrieval_service=_get_retrieval(),
+            )
+        except FileNotFoundError as exc:
+            logger.warning("graph_send: agent binary missing %s", exc)
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except (ValueError, GraphValidationError, RuntimeError, TimeoutError) as exc:
+            logger.warning("graph_send: agent turn error %s", exc)
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.exception("graph_send: unexpected agent error graph_id=%s", graph_id)
+            raise HTTPException(status_code=500, detail=f"{type(exc).__name__}: {exc}") from exc
+        return {
+            "response": response,
+            "new_leaf_id": new_leaf_id,
+            "token_count": token_count,
+            "contexts": [],
+            "citations": [],
+            "agent": agent,
+        }
+
     rag = _get_rag(model_id) if payload.provider == "local" else None
     retrieval = _get_retrieval().retrieve  # (query, k) -> list of (text, meta); used for RAG
     try:
-        mention_dicts = [m.model_dump(exclude_none=True) for m in payload.mentions]
         response, new_leaf_id, token_count, contexts, citations = constellar_send(
             graph_id,
             payload.current_leaf_id,
@@ -972,6 +1009,7 @@ def graph_send(graph_id: str, payload: GraphSendRequest):
         "token_count": token_count,
         "contexts": contexts,
         "citations": citations,
+        "agent": agent,
     }
 
 

@@ -3,6 +3,7 @@
 Also hosts notepad MCP (scratchpad edit, comments, suggesting) via
 ``app.mcp_server`` + ``rag_server.harness_routes``.
 
+Headless agent picker (Claude Code / Codex / Cursor): ``app.harness.agents``.
 Context builder (budget ledger, live vs deferred tools) sits on constellar.send
 after critic rank and before complete_messages.
 
