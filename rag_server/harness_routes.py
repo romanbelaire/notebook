@@ -168,6 +168,52 @@ class NotepadBlockDeleteRequest(BaseModel):
     graph_id: Optional[str] = None
 
 
+class SubagentSpecialist(BaseModel):
+    task: str
+    agent: str = "builtin"
+    label: Optional[str] = None
+    system_prompt: Optional[str] = None
+    mentions: list[dict[str, Any]] = Field(default_factory=list)
+    provider: Optional[str] = None
+    model_id: Optional[str] = None
+    openai_model: Optional[str] = None
+
+
+class SubagentsSpawnRequest(BaseModel):
+    """Ephemeral specialist trajectories from parent_leaf_id; optional DAG merge.
+
+    Each specialist run ends after writing shards — no lasting subagent session.
+    """
+
+    parent_leaf_id: str
+    specialists: list[SubagentSpecialist]
+    join: bool = True
+    activate_join: bool = True
+    join_title: Optional[str] = None
+    join_kind: str = "summary"
+    join_user_draft: Optional[str] = None
+    provider: str = "local"
+    model_id: Optional[str] = None
+    openai_model: Optional[str] = None
+    temperature: float = 0.2
+    max_tokens: int = 1024
+    model_token_limit: int = 128000
+
+
+class SubagentsJoinRequest(BaseModel):
+    """Merge trajectory shards onto a shared multi-parent descendant.
+
+    Authorship irrelevant — only shard existence + visibility/path/compile.
+    """
+
+    parent_leaf_id: str
+    branch_leaf_ids: list[str]
+    title: Optional[str] = None
+    activate: bool = True
+    join_kind: str = "summary"
+    user_draft: Optional[str] = None
+
+
 def _http(exc: Exception) -> HTTPException:
     if isinstance(exc, KeyError):
         return HTTPException(status_code=404, detail=str(exc))
@@ -236,6 +282,79 @@ def register_harness_routes(app) -> None:
         from app.harness.agents import agent_status
 
         return agent_status()
+
+    @app.post("/graph/{graph_id}/subagents")
+    def graph_spawn_subagents(graph_id: str, payload: SubagentsSpawnRequest):
+        """Ephemeral specialist trajectories → shards; optional DAG multi-parent join."""
+        from rag_server.main import _DEFAULT_LOCAL_MODEL_ID, _get_rag, _get_retrieval
+        from app.harness.subagents import spawn_subagents
+
+        if not payload.specialists:
+            raise HTTPException(status_code=400, detail="specialists must be non-empty")
+
+        model_id = payload.model_id
+        if payload.provider == "local" and (not model_id or not str(model_id).strip()):
+            model_id = _DEFAULT_LOCAL_MODEL_ID
+
+        needs_builtin = any(
+            (s.agent or "builtin") in ("", "builtin") for s in payload.specialists
+        )
+        rag = None
+        retrieval = None
+        if needs_builtin:
+            rag = _get_rag(model_id) if payload.provider == "local" else None
+            retrieval = _get_retrieval().retrieve
+
+        specialists = []
+        for s in payload.specialists:
+            item = s.model_dump(exclude_none=True)
+            if not item.get("mentions"):
+                item.pop("mentions", None)
+            specialists.append(item)
+
+        try:
+            return spawn_subagents(
+                graph_id,
+                payload.parent_leaf_id,
+                specialists,
+                join=payload.join,
+                activate_join=payload.activate_join,
+                join_title=payload.join_title,
+                join_kind=payload.join_kind,  # type: ignore[arg-type]
+                join_user_draft=payload.join_user_draft,
+                provider=payload.provider,
+                model_id=model_id,
+                openai_model=payload.openai_model,
+                temperature=payload.temperature,
+                max_tokens=payload.max_tokens,
+                model_token_limit=payload.model_token_limit,
+                rag=rag,
+                retrieval=retrieval,
+                session_id=graph_id,
+            )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except (KeyError, ValueError, GraphValidationError, RuntimeError, TimeoutError) as exc:
+            raise _http(exc) from exc
+
+    @app.post("/graph/{graph_id}/subagents/join")
+    def graph_join_subagents(graph_id: str, payload: SubagentsJoinRequest):
+        """Multi-parent merge of existing shards (no subagent session resume)."""
+        from app.harness.subagents import join_subagent_branches
+
+        try:
+            return join_subagent_branches(
+                graph_id,
+                payload.parent_leaf_id,
+                payload.branch_leaf_ids,
+                title=payload.title,
+                activate=payload.activate,
+                join_kind=payload.join_kind,  # type: ignore[arg-type]
+                user_draft=payload.user_draft,
+                session_id=graph_id,
+            )
+        except (KeyError, ValueError, GraphValidationError, RuntimeError) as exc:
+            raise _http(exc) from exc
 
     @app.get("/harness/context")
     def harness_context(graph_id: Optional[str] = None, record: bool = False):

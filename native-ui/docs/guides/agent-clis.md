@@ -107,6 +107,16 @@ Verify: `agent -p "ping"`
 
 ---
 
+## Subagents (ephemeral DAG trajectories)
+
+Each subagent run writes shards and **ends** — no lasting session. Parallel
+specialists leave **sibling** shards under one fork; optional multi-parent
+**join** reconverges onto a shared descendant. Later agents only observe the
+graph; inclusion is path/visibility/compile (authorship irrelevant).
+See Library `docs/agent-clis.md` and `POST /graph/{id}/subagents`.
+
+---
+
 ## Turn flow (non-builtin)
 
 ```

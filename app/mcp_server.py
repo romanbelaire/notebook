@@ -438,6 +438,71 @@ _TOOLS: list[dict[str, Any]] = [
             "required": ["assistant_content"],
         },
     },
+    {
+        "name": "spawn_subagents",
+        "description": (
+            "Run ephemeral specialist trajectories: each writes sibling Constellar shards "
+            "from parent_leaf_id and ends (no lasting subagent session). Optionally merge "
+            "onto a shared multi-parent join leaf. Later agents only see the graph snapshot; "
+            "inclusion is path/visibility/compile — authorship does not matter. "
+            "Spawn CLI: builtin | claude_code | codex | cursor."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "parent_leaf_id": {"type": "string"},
+                "specialists": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "task": {"type": "string"},
+                            "agent": {"type": "string"},
+                            "label": {"type": "string"},
+                            "system_prompt": {"type": "string"},
+                        },
+                        "required": ["task"],
+                    },
+                },
+                "join": {"type": "boolean"},
+                "activate_join": {"type": "boolean"},
+                "join_title": {"type": "string"},
+                "join_kind": {
+                    "type": "string",
+                    "description": "summary (default) or turn",
+                },
+                "graph_id": {"type": "string"},
+            },
+            "required": ["parent_leaf_id", "specialists"],
+        },
+    },
+    {
+        "name": "join_subagents",
+        "description": (
+            "Reconverge existing trajectory shards onto one shared descendant with "
+            "multi-parent edges (Constellar DAG merge). Does not resume subagent "
+            "sessions — only shard ids + visibility matter."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "parent_leaf_id": {
+                    "type": "string",
+                    "description": "Fork point; every branch must be a DAG descendant.",
+                },
+                "branch_leaf_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                },
+                "title": {"type": "string"},
+                "activate": {"type": "boolean"},
+                "join_kind": {"type": "string"},
+                "user_draft": {"type": "string"},
+                "graph_id": {"type": "string"},
+            },
+            "required": ["parent_leaf_id", "branch_leaf_ids"],
+        },
+    },
 ]
 
 
@@ -634,6 +699,57 @@ def call_tool(name: str, arguments: dict[str, Any]) -> str:
                 contexts=arguments.get("contexts") or [],
                 citations=arguments.get("citations") or [],
                 shard_id=arguments.get("shard_id"),
+            )
+        )
+    if name == "spawn_subagents":
+        from rag_server.main import _DEFAULT_LOCAL_MODEL_ID, _get_rag, _get_retrieval
+        from app.harness.subagents import spawn_subagents
+
+        gid = resolve_graph_id(graph_id)
+        specialists = arguments["specialists"]
+        if not specialists:
+            raise ValueError("specialists must be non-empty")
+        provider = arguments.get("provider") or "local"
+        model_id = arguments.get("model_id") or (
+            _DEFAULT_LOCAL_MODEL_ID if provider == "local" else None
+        )
+        needs_builtin = any(
+            (s.get("agent") or "builtin") in ("", "builtin") for s in specialists
+        )
+        rag = _get_rag(model_id) if needs_builtin and provider == "local" else None
+        retrieval = _get_retrieval().retrieve if needs_builtin else None
+        return json.dumps(
+            spawn_subagents(
+                gid,
+                arguments["parent_leaf_id"],
+                specialists,
+                join=bool(arguments.get("join", True)),
+                activate_join=bool(arguments.get("activate_join", True)),
+                join_title=arguments.get("join_title"),
+                join_kind=arguments.get("join_kind") or "summary",
+                join_user_draft=arguments.get("join_user_draft"),
+                provider=provider,
+                model_id=model_id,
+                openai_model=arguments.get("openai_model"),
+                rag=rag,
+                retrieval=retrieval,
+                session_id=gid,
+            )
+        )
+    if name == "join_subagents":
+        from app.harness.subagents import join_subagent_branches
+
+        gid = resolve_graph_id(graph_id)
+        return json.dumps(
+            join_subagent_branches(
+                gid,
+                arguments["parent_leaf_id"],
+                arguments["branch_leaf_ids"],
+                title=arguments.get("title"),
+                activate=bool(arguments.get("activate", True)),
+                join_kind=arguments.get("join_kind") or "summary",
+                user_draft=arguments.get("user_draft"),
+                session_id=gid,
             )
         )
     raise ValueError(f"Unknown tool: {name}")
