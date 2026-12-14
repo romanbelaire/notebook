@@ -441,9 +441,11 @@ _TOOLS: list[dict[str, Any]] = [
     {
         "name": "spawn_subagents",
         "description": (
-            "Fork specialist subagents as sibling Constellar shards from parent_leaf_id, "
-            "then optionally merge them onto a shared multi-parent descendant join leaf "
-            "(DAG reconverge, not a tree). Agents: builtin | claude_code | codex | cursor."
+            "Run ephemeral specialist trajectories: each writes sibling Constellar shards "
+            "from parent_leaf_id and ends (no lasting subagent session). Optionally merge "
+            "onto a shared multi-parent join leaf. Later agents only see the graph snapshot; "
+            "inclusion is path/visibility/compile — authorship does not matter. "
+            "Spawn CLI: builtin | claude_code | codex | cursor."
         ),
         "inputSchema": {
             "type": "object",
@@ -477,8 +479,9 @@ _TOOLS: list[dict[str, Any]] = [
     {
         "name": "join_subagents",
         "description": (
-            "Reconverge existing specialist branch leaves onto one shared descendant "
-            "with multi-parent edges (Constellar DAG merge)."
+            "Reconverge existing trajectory shards onto one shared descendant with "
+            "multi-parent edges (Constellar DAG merge). Does not resume subagent "
+            "sessions — only shard ids + visibility matter."
         ),
         "inputSchema": {
             "type": "object",

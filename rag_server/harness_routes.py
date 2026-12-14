@@ -180,7 +180,10 @@ class SubagentSpecialist(BaseModel):
 
 
 class SubagentsSpawnRequest(BaseModel):
-    """Fork specialists from parent_leaf_id, optionally multi-parent merge."""
+    """Ephemeral specialist trajectories from parent_leaf_id; optional DAG merge.
+
+    Each specialist run ends after writing shards — no lasting subagent session.
+    """
 
     parent_leaf_id: str
     specialists: list[SubagentSpecialist]
@@ -198,7 +201,10 @@ class SubagentsSpawnRequest(BaseModel):
 
 
 class SubagentsJoinRequest(BaseModel):
-    """Reconverge existing branch leaves onto a shared multi-parent descendant."""
+    """Merge trajectory shards onto a shared multi-parent descendant.
+
+    Authorship irrelevant — only shard existence + visibility/path/compile.
+    """
 
     parent_leaf_id: str
     branch_leaf_ids: list[str]
@@ -279,7 +285,7 @@ def register_harness_routes(app) -> None:
 
     @app.post("/graph/{graph_id}/subagents")
     def graph_spawn_subagents(graph_id: str, payload: SubagentsSpawnRequest):
-        """Fork specialist shards from parent_leaf_id; optional DAG multi-parent join."""
+        """Ephemeral specialist trajectories → shards; optional DAG multi-parent join."""
         from rag_server.main import _DEFAULT_LOCAL_MODEL_ID, _get_rag, _get_retrieval
         from app.harness.subagents import spawn_subagents
 
@@ -333,7 +339,7 @@ def register_harness_routes(app) -> None:
 
     @app.post("/graph/{graph_id}/subagents/join")
     def graph_join_subagents(graph_id: str, payload: SubagentsJoinRequest):
-        """Multi-parent merge: shared descendant of the given branch leaves."""
+        """Multi-parent merge of existing shards (no subagent session resume)."""
         from app.harness.subagents import join_subagent_branches
 
         try:

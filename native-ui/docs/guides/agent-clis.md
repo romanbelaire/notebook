@@ -107,12 +107,13 @@ Verify: `agent -p "ping"`
 
 ---
 
-## Subagents (DAG fork → multi-parent merge)
+## Subagents (ephemeral DAG trajectories)
 
-Parallel specialists are **sibling** shards under one fork leaf; results
-reconverge on a **shared descendant** whose `parent_ids` list every specialist
-(`POST /graph/{id}/subagents`, `app/harness/subagents.py`). Constellar is a DAG:
-merge is multi-parent, not a tree re-attach. See Library `docs/agent-clis.md`.
+Each subagent run writes shards and **ends** — no lasting session. Parallel
+specialists leave **sibling** shards under one fork; optional multi-parent
+**join** reconverges onto a shared descendant. Later agents only observe the
+graph; inclusion is path/visibility/compile (authorship irrelevant).
+See Library `docs/agent-clis.md` and `POST /graph/{id}/subagents`.
 
 ---
 

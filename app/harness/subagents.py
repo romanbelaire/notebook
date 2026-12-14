@@ -1,17 +1,25 @@
-"""Subagents as Constellar DAG fork → multi-parent merge.
+"""Subagents as ephemeral Constellar DAG trajectories (fork → multi-parent merge).
 
-Constellar is a **DAG**, not a tree. Specialist work:
+A subagent run is **ephemeral**: it writes shards along a short trajectory and
+ends. There is no lasting subagent session identity to resume or reattach.
+Later agents only observe the graph snapshot; **authorship does not matter** —
+only that shards exist and can be included or excluded via path / visibility /
+compile.
 
-1. **Fork** — each specialist is a child turn of ``parent_leaf_id`` (sibling
+Constellar is a **DAG**, not a tree:
+
+1. **Fork** — each specialist writes a child turn of ``parent_leaf_id`` (sibling
    edges out of the same fork point).
 2. **Merge** — a shared **descendant** join shard lists every specialist leaf in
    ``parent_ids`` (multi-parent reconverge). ``compile(join)`` walks the union of
    paths ∩ visibility back through all branches to the fork and root.
 
 Hide a specialist (``visible=false``) to drop that branch from the joined pack
-without deleting the node.
+without deleting the node. Soft ``role_hint`` on a shard is optional content
+tagging for humans/join text — not ownership.
 
-Reuses headless agent picker patterns from ``app.harness.agents``.
+Reuses headless agent picker patterns from ``app.harness.agents`` (CLI choice
+for the ephemeral run only; not bound to the branch afterward).
 """
 
 from __future__ import annotations
@@ -75,26 +83,31 @@ def _require_descendant_of_fork(
         )
 
 
-def _tag_subagent_shard(
+def _tag_trajectory_shard(
     graph_id: str,
     shard_id: str,
     *,
-    parent_leaf_id: str,
-    agent: AgentId,
-    label: str | None,
-    step_id: str,
-    fanout_id: str,
+    fork_leaf_id: str,
+    role_hint: str | None,
 ) -> None:
+    """Mark a shard as written by an ephemeral subagent trajectory.
+
+    No agent/owner/session identity is stored on the graph — only structural
+    fork linkage and an optional soft role hint for join text. Spawn CLI choice
+    and correlation ids live in the harness event log, not as lasting ownership.
+    """
     graph, state = load_graph(graph_id)
     shard = graph.shards[shard_id]
     meta = dict(shard.metadata) if shard.metadata else {}
-    meta["subagent"] = {
-        "parent_leaf_id": parent_leaf_id,
-        "agent": agent,
-        "label": label,
-        "step_id": step_id,
-        "fanout_id": fanout_id,
+    traj: dict[str, Any] = {
+        "ephemeral": True,
+        "fork_leaf_id": fork_leaf_id,
     }
+    if role_hint and role_hint.strip():
+        traj["role_hint"] = role_hint.strip()
+    meta["subagent_trajectory"] = traj
+    # Drop legacy owner-shaped keys if present from older builds.
+    meta.pop("subagent", None)
     shard.metadata = meta
     save_graph(graph_id, graph, state)
 
@@ -121,10 +134,15 @@ def spawn_subagent(
     step_id: str | None = None,
     restore_leaf: bool = True,
 ) -> dict[str, Any]:
-    """Spawn one specialist as a child leaf of ``parent_leaf_id``.
+    """Run one ephemeral specialist trajectory as a child leaf of ``parent_leaf_id``.
 
-    Restores ``current_leaf_id`` to ``parent_leaf_id`` when ``restore_leaf`` so
-    sibling specialists stay parallel branches (not a chain).
+    The CLI/builtin choice applies only to this run. When it finishes, the lasting
+    artifact is the shard(s) — not a subagent session. Restores
+    ``current_leaf_id`` to ``parent_leaf_id`` when ``restore_leaf`` so sibling
+    specialists stay parallel branches (not a chain).
+
+    ``session_id`` is the harness event-log session (usually ``graph_id``), not a
+    subagent identity.
     """
     draft = task.strip()
     if not draft:
@@ -135,7 +153,8 @@ def spawn_subagent(
     if parent_leaf_id not in graph.shards:
         raise KeyError(f"parent_leaf_id {parent_leaf_id} not in graph {graph_id}")
 
-    session = session_id or graph_id
+    # Event-log correlation only — not a lasting subagent session.
+    harness_session = session_id or graph_id
     sid = step_id or uuid.uuid4().hex
     fid = fanout_id or sid
     elog = get_event_log()
@@ -143,14 +162,15 @@ def spawn_subagent(
 
     elog.emit(
         "env_state",
-        session_id=session,
+        session_id=harness_session,
         step_id=sid,
         payload={
             "kind": "subagent_spawn",
+            "ephemeral": True,
             "graph_id": graph_id,
             "parent_leaf_id": parent_leaf_id,
-            "agent": agent_id,
-            "label": label,
+            "spawn_agent": agent_id,
+            "role_hint": label,
             "fanout_id": fid,
             "task": draft,
         },
@@ -158,12 +178,13 @@ def spawn_subagent(
     )
     elog.emit(
         "harness_element",
-        session_id=session,
+        session_id=harness_session,
         step_id=sid,
         payload={
-            "kind": "subagent",
-            "agent": agent_id,
-            "label": label,
+            "kind": "subagent_trajectory",
+            "ephemeral": True,
+            "spawn_agent": agent_id,
+            "role_hint": label,
             "parent_leaf_id": parent_leaf_id,
             "fanout_id": fid,
         },
@@ -171,12 +192,13 @@ def spawn_subagent(
     )
     elog.emit(
         "tool_call",
-        session_id=session,
+        session_id=harness_session,
         step_id=sid,
         payload={
             "tool": "subagent",
-            "agent": agent_id,
-            "label": label,
+            "ephemeral": True,
+            "spawn_agent": agent_id,
+            "role_hint": label,
             "parent_leaf_id": parent_leaf_id,
         },
         policy=policy,
@@ -204,7 +226,7 @@ def spawn_subagent(
                 retrieval=retrieval,
                 system_prompt=system_prompt,
                 mentions=mentions,
-                session_id=session,
+                session_id=harness_session,
                 harness_rank=True,
             )
         else:
@@ -220,27 +242,25 @@ def spawn_subagent(
     except Exception as exc:
         elog.emit(
             "tool_result",
-            session_id=session,
+            session_id=harness_session,
             step_id=sid,
             payload={
                 "tool": "subagent",
+                "ephemeral": True,
                 "ok": False,
                 "error": f"{type(exc).__name__}: {exc}",
-                "agent": agent_id,
-                "label": label,
+                "spawn_agent": agent_id,
+                "role_hint": label,
             },
             policy=policy,
         )
         raise
 
-    _tag_subagent_shard(
+    _tag_trajectory_shard(
         graph_id,
         new_leaf_id,
-        parent_leaf_id=parent_leaf_id,
-        agent=agent_id,
-        label=label,
-        step_id=sid,
-        fanout_id=fid,
+        fork_leaf_id=parent_leaf_id,
+        role_hint=label,
     )
 
     if restore_leaf:
@@ -248,13 +268,14 @@ def spawn_subagent(
 
     elog.emit(
         "tool_result",
-        session_id=session,
+        session_id=harness_session,
         step_id=sid,
         payload={
             "tool": "subagent",
+            "ephemeral": True,
             "ok": True,
-            "agent": agent_id,
-            "label": label,
+            "spawn_agent": agent_id,
+            "role_hint": label,
             "shard_id": new_leaf_id,
             "response_chars": len(response),
             "token_count": token_count,
@@ -262,7 +283,7 @@ def spawn_subagent(
         policy=policy,
     )
     logger.info(
-        "subagent done graph_id=%s parent=%s leaf=%s agent=%s label=%s chars=%s",
+        "subagent trajectory done graph_id=%s fork=%s leaf=%s spawn_agent=%s role_hint=%s chars=%s",
         graph_id,
         parent_leaf_id,
         new_leaf_id,
@@ -271,9 +292,9 @@ def spawn_subagent(
         len(response),
     )
     return {
-        "label": label,
-        "agent": agent_id,
-        "agent_label": AGENT_LABELS[agent_id],
+        "role_hint": label,
+        "spawn_agent": agent_id,
+        "spawn_agent_label": AGENT_LABELS[agent_id],
         "shard_id": new_leaf_id,
         "leaf_id": new_leaf_id,
         "parent_leaf_id": parent_leaf_id,
@@ -283,6 +304,7 @@ def spawn_subagent(
         "citations": citations,
         "step_id": sid,
         "fanout_id": fid,
+        "ephemeral": True,
     }
 
 
@@ -299,10 +321,10 @@ def join_subagent_branches(
     fanout_id: str | None = None,
     step_id: str | None = None,
 ) -> dict[str, Any]:
-    """Reconverge specialist branches onto one shared descendant leaf (DAG merge).
+    """Reconverge trajectory shards onto one shared descendant leaf (DAG merge).
 
-    The join shard's ``parent_ids`` are the specialist leaves (multi-parent). That
-    is the diamond close:
+    Join does not care who wrote each branch — only shard ids + visibility.
+    The join shard's ``parent_ids`` are the specialist leaves (multi-parent):
 
         fork ──► specialist_A ──┐
              └─► specialist_B ──┴─► join (shared descendant)
@@ -333,10 +355,12 @@ def join_subagent_branches(
     pieces: list[str] = []
     for lid in parents:
         shard = graph.shards[lid]
-        label = None
-        if shard.metadata and "subagent" in shard.metadata:
-            label = shard.metadata["subagent"].get("label")
-        header = f"### branch {lid}" + (f" ({label})" if label else "")
+        role_hint = None
+        if shard.metadata:
+            traj = shard.metadata.get("subagent_trajectory") or shard.metadata.get("subagent")
+            if traj:
+                role_hint = traj.get("role_hint") or traj.get("label")
+        header = f"### shard {lid}" + (f" ({role_hint})" if role_hint else "")
         body_parts: list[str] = []
         if shard.user_content:
             body_parts.append(f"Task:\n{shard.user_content}")
@@ -348,7 +372,7 @@ def join_subagent_branches(
             raise RuntimeError(f"branch leaf {lid} has no content to merge")
         pieces.append(header + "\n" + "\n\n".join(body_parts))
 
-    heading = title.strip() if title and title.strip() else "Subagent merge"
+    heading = title.strip() if title and title.strip() else "Trajectory merge"
     merged_body = f"{heading}\n\n" + "\n\n".join(pieces)
 
     join_id = uuid.uuid4().hex
@@ -357,9 +381,10 @@ def join_subagent_branches(
         "subagent_join": {
             "fork_leaf_id": parent_leaf_id,
             "branch_leaf_ids": list(parents),
-            "fanout_id": fanout_id,
             "join_kind": join_kind,
             "dag": "multi_parent_merge",
+            # Observational only — not a session to resume.
+            "ephemeral_fanout_id": fanout_id,
         }
     }
 
@@ -415,15 +440,16 @@ def join_subagent_branches(
             f"DAG merge failed: join compile path missing fork leaf {parent_leaf_id}"
         )
 
-    session = session_id or graph_id
+    harness_session = session_id or graph_id
     sid = step_id or uuid.uuid4().hex
     elog = get_event_log()
     elog.emit(
         "harness_element",
-        session_id=session,
+        session_id=harness_session,
         step_id=sid,
         payload={
             "kind": "subagent_join",
+            "ephemeral": True,
             "dag": "multi_parent_merge",
             "join_kind": join_kind,
             "join_leaf_id": join_id,
@@ -436,7 +462,7 @@ def join_subagent_branches(
     )
     elog.emit(
         "context_pack",
-        session_id=session,
+        session_id=harness_session,
         step_id=sid,
         payload={
             "pack_mode": "subagent_dag_merge",
@@ -467,6 +493,7 @@ def join_subagent_branches(
         "content": merged_body,
         "activated": activate,
         "dag": "multi_parent_merge",
+        "ephemeral": True,
     }
 
 
@@ -490,7 +517,11 @@ def spawn_subagents(
     rag: Any = None,
     retrieval: Any = None,
 ) -> dict[str, Any]:
-    """Fork specialists from ``parent_leaf_id``, then multi-parent merge.
+    """Run ephemeral specialist trajectories from ``parent_leaf_id``, then merge.
+
+    Each specialist CLI/builtin run ends when its shard is written. After the
+    fan-out, only graph shards remain — no subagent sessions to resume.
+    Downstream inclusion is path ∩ visibility only.
 
     Graph shape (DAG diamond)::
 
@@ -499,8 +530,8 @@ def spawn_subagents(
             ├── specialist_1
             └── … ──► join_leaf (parent_ids = all specialist leaves)
 
-    Execution is sequential (SQLite graph must not race). Structure is a
-    reconverging DAG, not a tree.
+    Execution is sequential (SQLite graph must not race). ``fanout_id`` correlates
+    harness events for this one-shot fan-out; it is not a lasting session id.
     """
     if not specialists:
         raise ValueError("specialists must be a non-empty list")
@@ -510,17 +541,18 @@ def spawn_subagents(
         raise KeyError(f"parent_leaf_id {parent_leaf_id} not in graph {graph_id}")
 
     fanout_id = uuid.uuid4().hex
-    session = session_id or graph_id
+    harness_session = session_id or graph_id
     elog = get_event_log()
     elog.emit(
         "task_start",
-        session_id=session,
+        session_id=harness_session,
         step_id=f"subagent_fanout:{fanout_id}",
         payload={
             "task_id": fanout_id,
             "graph_id": graph_id,
             "current_leaf_id": parent_leaf_id,
             "label": "subagent_fanout",
+            "ephemeral": True,
             "n_specialists": len(specialists),
         },
         policy=PolicyMeta(heuristic=True),
@@ -551,7 +583,7 @@ def spawn_subagents(
                 model_token_limit=int(spec.get("model_token_limit", model_token_limit)),
                 rag=rag,
                 retrieval=retrieval,
-                session_id=session,
+                session_id=harness_session,
                 fanout_id=fanout_id,
                 restore_leaf=True,
             )
@@ -559,13 +591,14 @@ def spawn_subagents(
     except Exception as exc:
         elog.emit(
             "task_stop",
-            session_id=session,
+            session_id=harness_session,
             step_id=f"subagent_fanout:{fanout_id}",
             payload={
                 "task_id": fanout_id,
                 "graph_id": graph_id,
                 "current_leaf_id": parent_leaf_id,
                 "label": "subagent_fanout",
+                "ephemeral": True,
                 "ok": False,
                 "error": f"{type(exc).__name__}: {exc}",
                 "n_completed": len(branches),
@@ -584,7 +617,7 @@ def spawn_subagents(
             activate=activate_join,
             join_kind=join_kind,
             user_draft=join_user_draft,
-            session_id=session,
+            session_id=harness_session,
             fanout_id=fanout_id,
         )
     else:
@@ -592,13 +625,14 @@ def spawn_subagents(
 
     elog.emit(
         "task_stop",
-        session_id=session,
+        session_id=harness_session,
         step_id=f"subagent_fanout:{fanout_id}",
         payload={
             "task_id": fanout_id,
             "graph_id": graph_id,
             "current_leaf_id": parent_leaf_id,
             "label": "subagent_fanout",
+            "ephemeral": True,
             "ok": True,
             "n_specialists": len(branches),
             "branch_leaf_ids": [b["leaf_id"] for b in branches],
@@ -612,4 +646,5 @@ def spawn_subagents(
         "parent_leaf_id": parent_leaf_id,
         "branches": branches,
         "join": join_info,
+        "ephemeral": True,
     }
