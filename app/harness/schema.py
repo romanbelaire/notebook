@@ -36,6 +36,8 @@ class PolicyMeta:
     critic_ckpt: str | None = None
     heuristic: bool = True
     allowlist_rev: str | None = None
+    builder_rev: str | None = None
+    tokenizer_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
