@@ -1841,6 +1841,7 @@ impl App {
                 let send_provider = self.settings_state.provider.clone();
                 let send_model_id = self.settings_state.model_id_for_send();
                 let send_openai_model = self.settings_state.openai_model_for_send();
+                let send_agent = self.settings_state.agent_for_send();
                 let mut send_pending: Option<(String, crate::api::models::GraphSendRequest, String)> = None;
                 if let Some(ref mut chat) = self.chat_window {
                     if self.ui_state.active_tab == Tab::Chat {
@@ -2232,6 +2233,7 @@ impl App {
                                             model_token_limit: None,
                                             system_prompt,
                                             mentions,
+                                            agent: send_agent.clone(),
                                         };
                                         let user_msg = crate::ui::chat_window::ChatMessage::from_legacy(
                                             crate::ui::chat_window::MessageRole::User,
@@ -3570,6 +3572,13 @@ impl App {
                                 dd.update_layout();
                             }
                             return;
+                        } else if settings.agent_selector_rect.contains_point(self.mouse_pos) {
+                            self.settings_state.agent =
+                                crate::state::settings::next_agent(&self.settings_state.agent);
+                            use crate::persistence::SettingsPersistence;
+                            if let Err(e) = SettingsPersistence::save_settings(&self.settings_state) {
+                                eprintln!("Failed to save settings: {}", e);
+                            }
                         } else if settings.provider_selector_rect.contains_point(self.mouse_pos) {
                             self.settings_state.provider = if self.settings_state.provider == "openai" {
                                 "local".to_string()
@@ -4743,6 +4752,7 @@ impl App {
                     let enter_send_provider = self.settings_state.provider.clone();
                     let enter_send_model_id = self.settings_state.model_id_for_send();
                     let enter_send_openai_model = self.settings_state.openai_model_for_send();
+                    let enter_send_agent = self.settings_state.agent_for_send();
                     let mut enter_send_pending: Option<(String, crate::api::models::GraphSendRequest, String)> = None;
                     if let Some(ref mut chat) = self.chat_window {
                         if self.ui_state.active_tab == Tab::Chat && chat.input_field.focused {
@@ -4761,6 +4771,7 @@ impl App {
                                         model_token_limit: None,
                                         system_prompt,
                                         mentions,
+                                        agent: enter_send_agent.clone(),
                                     };
                                     let user_msg = crate::ui::chat_window::ChatMessage::from_legacy(
                                         crate::ui::chat_window::MessageRole::User,
@@ -8084,6 +8095,7 @@ impl App {
                             let shortcut_send_provider = self.settings_state.provider.clone();
                             let shortcut_send_model_id = self.settings_state.model_id_for_send();
                             let shortcut_send_openai_model = self.settings_state.openai_model_for_send();
+                            let shortcut_send_agent = self.settings_state.agent_for_send();
                             let mut shortcut_send_pending: Option<(String, crate::api::models::GraphSendRequest, String)> = None;
                             if let Some(ref mut chat) = self.chat_window {
                                 if let Some((user_draft, system_prompt, mentions)) =
@@ -8103,6 +8115,7 @@ impl App {
                                             model_token_limit: None,
                                             system_prompt,
                                             mentions,
+                                            agent: shortcut_send_agent.clone(),
                                         };
                                         let user_msg = crate::ui::chat_window::ChatMessage::from_legacy(
                                             crate::ui::chat_window::MessageRole::User,

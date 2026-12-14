@@ -45,8 +45,29 @@ fn default_openai_model() -> String {
     "gpt-4o".to_string()
 }
 
+fn default_agent() -> String {
+    "builtin".to_string()
+}
+
 pub fn default_local_model_id() -> &'static str {
     "meta-llama/Llama-3.2-1B-Instruct"
+}
+
+/// Headless agent CLI ids (not model providers). Cycle order for the settings picker.
+pub const AGENT_IDS: &[&str] = &["builtin", "claude_code", "codex", "cursor"];
+
+pub fn agent_label(agent: &str) -> &'static str {
+    match agent {
+        "claude_code" => "Claude Code",
+        "codex" => "Codex",
+        "cursor" => "Cursor",
+        _ => "Built-in",
+    }
+}
+
+pub fn next_agent(current: &str) -> String {
+    let idx = AGENT_IDS.iter().position(|id| *id == current).unwrap_or(0);
+    AGENT_IDS[(idx + 1) % AGENT_IDS.len()].to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -57,6 +78,9 @@ pub struct SettingsState {
     pub provider: String,
     #[serde(default = "default_openai_model")]
     pub openai_model: String,
+    /// Headless agent for chat turns: builtin | claude_code | codex | cursor.
+    #[serde(default = "default_agent")]
+    pub agent: String,
     pub theme: String,
     pub api_base_url: Option<String>,
     #[serde(default = "default_system_prompts")]
@@ -70,6 +94,7 @@ impl SettingsState {
             model_id: default_local_model_id().to_string(),
             provider: default_provider(),
             openai_model: default_openai_model(),
+            agent: default_agent(),
             theme: "standard".to_string(),
             api_base_url: Some("http://localhost:8000".to_string()),
             system_prompts: Vec::new(),
@@ -98,6 +123,19 @@ impl SettingsState {
 
     pub fn update_openai_model(&mut self, model: String) {
         self.openai_model = model;
+    }
+
+    pub fn update_agent(&mut self, agent: String) {
+        self.agent = agent;
+    }
+
+    /// Agent id for graph send (builtin keeps Local/OpenAI completion).
+    pub fn agent_for_send(&self) -> String {
+        if AGENT_IDS.contains(&self.agent.as_str()) {
+            self.agent.clone()
+        } else {
+            default_agent()
+        }
     }
 
     /// For graph send: None when provider is openai; Some(model_id) for local, using default when empty.

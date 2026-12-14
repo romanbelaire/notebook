@@ -29,6 +29,14 @@ python -m app.harness.listen
 Override the base URL with `NOTEBOOK_URL` (default `http://127.0.0.1:8000`).
 HTTP MCP is also at `POST http://127.0.0.1:8000/mcp`.
 
+### Agent picker (headless)
+
+Settings → **Agent** cycles Built-in / Claude Code / Codex / Cursor. Non-builtin
+sends spawn that CLI headlessly (`app/harness/agents.py`) with notebook MCP.
+Install/auth: `native-ui/docs/guides/agent-clis.md` (also Library
+`docs/agent-clis.md`). `GET /harness/agents` for PATH status. Missing
+binaries fail loud on send.
+
 ## Session binding
 
 1. Open or stay on a conversation so a `graph_id` is active.
