@@ -168,7 +168,9 @@ pub mod constellation {
     pub const MIN_FONT: f32 = 4.0;
     pub const MACRO_MIN_TEXT_PT: f32 = 4.0;
     pub const MACRO_NODE_RADIUS_PX: f32 = 3.2;
-    pub const MACRO_NODE_HIT_RADIUS_PAD_PX: f32 = 3.0;
+    /// Extra hit radius in *screen* pixels (not scaled). Macro dots are tiny at
+    /// MIN_SCALE; a screen-space pad keeps double-click / select usable.
+    pub const MACRO_NODE_HIT_RADIUS_PAD_PX: f32 = 14.0;
     pub const MACRO_SELECTED_RING_PX: f32 = 1.6;
     /// Disabled: perpetual jiggle added motion cost with no product value.
     pub const MACRO_JIGGLE_AMPLITUDE_PX: f32 = 0.0;

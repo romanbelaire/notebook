@@ -338,6 +338,24 @@ fn notepad_documents_for_mentions() -> Vec<(String, String)> {
         .collect()
 }
 
+/// Focus a constellation leaf and jump to 1:1 thread view (affix).
+fn affix_constellation_thread(
+    graph_state: &mut GraphState,
+    chat: &mut crate::ui::chat_window::ChatWindow,
+    node_id: &str,
+) {
+    graph_state.set_current_leaf(node_id.to_string());
+    if let Some(node) = graph_state.get_node(node_id) {
+        let center = node.position + node.size * 0.5;
+        chat.constellation_view.center_camera_on(center);
+        chat.constellation_view.zoom_to_thread_view();
+    }
+    chat.macro_selected_node_ids.clear();
+    chat.macro_selected_node_ids.insert(node_id.to_string());
+    chat.macro_selection_anchor = Some(node_id.to_string());
+    chat.last_active_node_before_macro = None;
+}
+
 /// Rebuild composer "+" menu: agent picker rows, then context-pool collections.
 fn fill_composer_plus_menu(dropdown: &mut crate::ui::Dropdown, current_agent: &str) {
     let collection_rows: Vec<(Option<i32>, String)> = dropdown
@@ -1118,12 +1136,11 @@ impl App {
                                                 }
                                             }
                                             2 => {
-                                                self.graph_state.set_current_leaf(node_id.clone());
-                                                if let Some(node) = self.graph_state.get_node(node_id) {
-                                                    let center = node.position + node.size * 0.5;
-                                                    chat.constellation_view.center_camera_on(center);
-                                                    chat.constellation_view.reset_zoom_to_normal();
-                                                }
+                                                affix_constellation_thread(
+                                                    &mut self.graph_state,
+                                                    chat,
+                                                    node_id,
+                                                );
                                             }
                                             3 => {
                                                 if let Some(node) = self.graph_state.get_node(node_id) {
@@ -2372,7 +2389,18 @@ impl App {
                                 return;
                             }
                             crate::ui::chat_window::ChatHit::ConstellationMoveHandle(node_id) => {
-                                self.shard_move_drag = Some((node_id.clone(), self.mouse_pos));
+                                if self.click_count >= 2 {
+                                    affix_constellation_thread(
+                                        &mut self.graph_state,
+                                        chat,
+                                        &node_id,
+                                    );
+                                    chat.input_field.on_blur();
+                                    chat.context_pool_dropdown.close();
+                                    self.focused_input = None;
+                                } else {
+                                    self.shard_move_drag = Some((node_id.clone(), self.mouse_pos));
+                                }
                                 return;
                             }
                             crate::ui::chat_window::ChatHit::ConstellationResizeHandle(node_id) => {
@@ -2567,21 +2595,23 @@ impl App {
                                 }
                                 return;
                             }
-                            crate::ui::chat_window::ChatHit::ConstellationNode(node_id) => {
-                                if self.click_count == 2 {
-                                    // Affix thread: focus this leaf in the zoomed-in chat view
-                                    // (same path as context-menu "Affix thread" / Center).
-                                    self.graph_state.set_current_leaf(node_id.clone());
-                                    if let Some(node) = self.graph_state.get_node(&node_id) {
-                                        let center = node.position + node.size * 0.5;
-                                        chat.constellation_view.center_camera_on(center);
-                                        chat.constellation_view.reset_zoom_to_normal();
-                                    }
-                                    if chat.constellation_macro_active() {
-                                        chat.macro_selected_node_ids.clear();
-                                        chat.macro_selected_node_ids.insert(node_id.clone());
-                                        chat.macro_selection_anchor = Some(node_id.clone());
-                                    }
+                            crate::ui::chat_window::ChatHit::ConstellationNode(node_id)
+                            | crate::ui::chat_window::ChatHit::ConstellationUserBubbleContent(node_id)
+                            | crate::ui::chat_window::ChatHit::ConstellationAssistantBubbleContent(
+                                node_id,
+                            ) => {
+                                if self.click_count >= 2 {
+                                    // Affix on double-click for node + bubbles.
+                                    // Bubble hits cover most of the shard in 1:1 view; Node is
+                                    // what macro-mode hit-testing returns.
+                                    affix_constellation_thread(
+                                        &mut self.graph_state,
+                                        chat,
+                                        &node_id,
+                                    );
+                                    chat.input_field.on_blur();
+                                    chat.context_pool_dropdown.close();
+                                    self.focused_input = None;
                                 } else {
                                     if chat.constellation_macro_active()
                                         && chat.last_active_node_before_macro.is_none()
@@ -2603,28 +2633,6 @@ impl App {
                             crate::ui::chat_window::ChatHit::ConstellationBackground => {
                                 self.pending_constellation_click = Some(PendingConstellationClick {
                                     node_id: None,
-                                    start_pos: self.mouse_pos,
-                                });
-                                chat.constellation_view.pan_drag_start = Some(self.mouse_pos);
-                                chat.input_field.on_blur();
-                                chat.context_pool_dropdown.close();
-                                self.focused_input = None;
-                                return;
-                            }
-                            crate::ui::chat_window::ChatHit::ConstellationUserBubbleContent(node_id) => {
-                                self.pending_constellation_click = Some(PendingConstellationClick {
-                                    node_id: Some(node_id.clone()),
-                                    start_pos: self.mouse_pos,
-                                });
-                                chat.constellation_view.pan_drag_start = Some(self.mouse_pos);
-                                chat.input_field.on_blur();
-                                chat.context_pool_dropdown.close();
-                                self.focused_input = None;
-                                return;
-                            }
-                            crate::ui::chat_window::ChatHit::ConstellationAssistantBubbleContent(node_id) => {
-                                self.pending_constellation_click = Some(PendingConstellationClick {
-                                    node_id: Some(node_id.clone()),
                                     start_pos: self.mouse_pos,
                                 });
                                 chat.constellation_view.pan_drag_start = Some(self.mouse_pos);
@@ -3984,7 +3992,11 @@ impl App {
                         let release_node_id = constellation_hit_node_id(&release_hit);
                         if pending.node_id.as_deref() == release_node_id.as_deref() && release_node_id.is_some() {
                             let id = release_node_id.unwrap();
-                            if chat.constellation_macro_active() {
+                            // Double-click release: always affix (covers bubble hits that only
+                            // set pending on mousedown, and macro overview → 1:1 zoom).
+                            if self.click_count >= 2 {
+                                affix_constellation_thread(&mut self.graph_state, chat, &id);
+                            } else if chat.constellation_macro_active() {
                                 let ctrl = self.modifiers.contains(ModifiersState::SUPER)
                                     || self.modifiers.contains(ModifiersState::CONTROL);
                                 let shift = self.modifiers.contains(ModifiersState::SHIFT);
@@ -4021,12 +4033,7 @@ impl App {
                                     chat.macro_selection_anchor = Some(id.clone());
                                 }
                             } else {
-                                self.graph_state.set_current_leaf(id.clone());
-                                if let Some(node) = self.graph_state.get_node(&id) {
-                                    let center = node.position + node.size * 0.5;
-                                    chat.constellation_view.center_camera_on(center);
-                                    chat.constellation_view.reset_zoom_to_normal();
-                                }
+                                affix_constellation_thread(&mut self.graph_state, chat, &id);
                             }
                             chat.input_field.on_blur();
                             chat.context_pool_dropdown.close();
@@ -5020,16 +5027,7 @@ impl App {
                                 .clone()
                                 .or_else(|| self.graph_state.current_leaf_id.clone());
                             if let Some(id) = restore_id {
-                                self.graph_state.set_current_leaf(id.clone());
-                                if let Some(node) = self.graph_state.get_node(&id) {
-                                    let center = node.position + node.size * 0.5;
-                                    chat.constellation_view.center_camera_on(center);
-                                    chat.constellation_view.reset_zoom_to_normal();
-                                }
-                                chat.macro_selected_node_ids.clear();
-                                chat.macro_selected_node_ids.insert(id);
-                                chat.macro_selection_anchor = chat.macro_selected_node_ids.iter().next().cloned();
-                                chat.last_active_node_before_macro = None;
+                                affix_constellation_thread(&mut self.graph_state, chat, &id);
                                 return;
                             }
                         }
