@@ -17,7 +17,12 @@ from app.constellar.compiler import compile
 from app.constellar.models import ActiveState, ConversationGraph, Shard
 from app.constellar.storage import append_snapshot, load_graph, save_graph
 from app.constellar.tokens import count_tokens
-from app.harness.context_builder import ToolSpec, build_context_pack, catalog_from_claude_fetch_tools
+from app.harness.context_builder import (
+    RagNode,
+    ToolSpec,
+    build_context_pack,
+    catalog_from_claude_fetch_tools,
+)
 from app.harness.critic import get_critic, heuristic_shortlist
 from app.harness.event_log import get_event_log
 from app.harness.schema import PolicyMeta
@@ -257,12 +262,9 @@ def send(
             policy=policy,
         )
 
-    if mention_prefix and messages and messages[-1].get("role") == "user":
-        messages[-1] = {
-            "role": "user",
-            "content": f"Referenced context:\n{mention_prefix}\n\n{messages[-1]['content']}",
-        }
-
+    # Mentions / RAG are packed by pluggable strategies (default pipeline),
+    # not injected here — keeps send.py free of packing experiments.
+    rag_nodes: list[RagNode] = []
     if retrieval is not None and (user_draft.strip() or mention_prefix):
         query_for_retrieval = user_draft.strip()
         if mention_prefix:
@@ -273,6 +275,7 @@ def send(
         for text, meta in retrieved:
             contexts.append(text)
             citations.append(meta)
+            rag_nodes.append(RagNode(text=text, meta=meta))
         elog.emit(
             "harness_element",
             session_id=session,
@@ -284,14 +287,6 @@ def send(
             },
             policy=policy,
         )
-        if contexts:
-            context_block = "\n---\n".join(contexts)
-            # Augment last message (user draft) with RAG context
-            if messages and messages[-1].get("role") == "user":
-                messages[-1] = {
-                    "role": "user",
-                    "content": f"Context:\n{context_block}\n\n{messages[-1]['content']}",
-                }
 
     # Soft critic rank of packing variants (path / retrieval / mentions / packable tools).
     # Packable tools = allowlist builtins ∪ sandbox-registered customs only.
@@ -352,8 +347,8 @@ def send(
             top.cold_start,
         )
 
-    # Context builder: bucket ledger + defer/trim under budget (before complete_messages).
-    # Never pack non-allowlisted tools — assert then build catalog from registry only.
+    # Context builder: pluggable pack pipeline (ledger + strategies) before complete_messages.
+    # Never pack non-allowlisted tools — assert then build catalog from registry only (#11).
     tool_registry.assert_packable(top_tools)
     catalog_by_name = {t["name"]: t for t in packable_schemas}
     tools_selected: list[ToolSpec] = []
@@ -370,6 +365,9 @@ def send(
         model_id=model_id,
         tools_selected=tools_selected,
         tools_catalog=catalog_from_claude_fetch_tools(packable_schemas),
+        mention_blocks=mention_blocks,
+        rag_nodes=rag_nodes,
+        pipeline_name="default",
     )
     messages = pack_plan.messages
     policy = PolicyMeta(
@@ -392,19 +390,22 @@ def send(
         payload=pack_plan.to_log_payload(
             packed_keys=packed_keys,
             rank=ranked_pack,
-            pack_mode="compile_retrieve_mentions+context_builder",
+            pack_mode="compile+pack_pipeline",
         ),
         policy=policy,
     )
     _harness_log.info(
-        "context_pack step_id=%s used=%s free=%s buffer=%s in_pack=%s deferred=%s compacted=%s",
+        "context_pack step_id=%s pipeline=%s used=%s free=%s buffer=%s "
+        "in_pack=%s deferred=%s compacted=%s trace=%s",
         step_id,
+        pack_plan.pipeline_name,
         pack_plan.ledger.used,
         pack_plan.ledger.free_space,
         pack_plan.ledger.autocompact_buffer,
         pack_plan.tool_ids_in_pack(),
         pack_plan.tool_ids_deferred(),
         pack_plan.compacted,
+        pack_plan.strategy_trace,
     )
 
     token_count = count_tokens(messages, provider, model_id=model_id)

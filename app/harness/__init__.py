@@ -6,8 +6,8 @@ Also hosts notepad MCP (scratchpad edit, comments, suggesting) via
 Headless agent picker (Claude Code / Codex / Cursor): ``app.harness.agents``.
 Ephemeral subagent trajectories (DAG fork/merge, no lasting session):
 ``app.harness.subagents``.
-Context builder (budget ledger, live vs deferred tools) sits on constellar.send
-after critic rank and before complete_messages.
+Context builder (budget ledger + pluggable pack strategies) sits on
+constellar.send after critic rank and before complete_messages.
 Tool creation: allowlist + sandbox → register (``app.harness.tool_create``).
 
 Hosted by Constellar send + rag_server; native-ui posts task marks.
@@ -19,9 +19,13 @@ from app.harness.context_builder import (
     ContextBuilder,
     ContextLedger,
     PackPlan,
+    RagNode,
     ToolSpec,
     build_context_pack,
+    register_pack_pipeline,
+    register_pack_strategy,
 )
+from app.harness.packing import PackPipeline, PackState, get_registry
 from app.harness.critic import (
     DEFAULT_CHECKPOINT_PATH,
     CriticScore,
@@ -59,8 +63,11 @@ __all__ = [
     "EventLog",
     "HarnessEvent",
     "MiniLlmMlpCritic",
+    "PackPipeline",
     "PackPlan",
+    "PackState",
     "PolicyMeta",
+    "RagNode",
     "TaskMarkStore",
     "ToolProposal",
     "ToolRegistry",
@@ -69,9 +76,12 @@ __all__ = [
     "build_context_pack",
     "get_critic",
     "get_event_log",
+    "get_registry",
     "get_task_mark_store",
     "get_tool_registry",
     "heuristic_shortlist",
     "make_event",
+    "register_pack_pipeline",
+    "register_pack_strategy",
     "reload_critic",
 ]
