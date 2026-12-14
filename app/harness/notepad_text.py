@@ -61,7 +61,75 @@ AGENT_BLOCK_TYPES = TEXT_BLOCK_TYPES + (
     "Latex",
     "Mermaid",
     "Divider",
+    "DrawingPad",
 )
+
+DEFAULT_DRAWING_PAD = {
+    "width": 640.0,
+    "height": 240.0,
+    "strokes": [],
+    "image_base64": None,
+}
+
+
+def _drawing_pad_summary_text(pad: dict) -> str:
+    strokes = pad["strokes"]
+    image = pad.get("image_base64")
+    n = len(strokes)
+    parts = [f"{n} stroke{'s' if n != 1 else ''}"]
+    if image:
+        parts.append("image")
+    return f"[DrawingPad {pad['width']:g}x{pad['height']:g}; " + ", ".join(parts) + "]"
+
+
+def _parse_drawing_pad_payload(text: str = "", drawing: dict | None = None) -> dict:
+    """Build DrawingPad content. Fail loud on invalid shapes."""
+    if drawing is not None and text:
+        raise ValueError("Pass either drawing= or text= JSON for DrawingPad, not both")
+    if drawing is not None:
+        payload = drawing
+    elif text.strip():
+        payload = json.loads(text)
+    else:
+        return {
+            "width": DEFAULT_DRAWING_PAD["width"],
+            "height": DEFAULT_DRAWING_PAD["height"],
+            "strokes": [],
+            "image_base64": None,
+        }
+    if "Canvas" in payload and "DrawingPad" not in payload:
+        # Accidental full content wrapper
+        raise ValueError(
+            "DrawingPad payload must be the pad object "
+            "{width, height, strokes, image_base64}, not a Canvas wrapper"
+        )
+    width = float(payload["width"]) if "width" in payload else DEFAULT_DRAWING_PAD["width"]
+    height = float(payload["height"]) if "height" in payload else DEFAULT_DRAWING_PAD["height"]
+    if width <= 0 or height <= 0:
+        raise ValueError(f"DrawingPad width/height must be positive, got {width}x{height}")
+    strokes = payload["strokes"] if "strokes" in payload else []
+    for i, stroke in enumerate(strokes):
+        points = stroke["points"]
+        color = stroke["color"]
+        sw = float(stroke["width"])
+        if len(points) == 0:
+            raise ValueError(f"DrawingPad stroke {i} must have a non-empty points list")
+        if len(color) != 4:
+            raise ValueError(f"DrawingPad stroke {i} color must be RGBA length 4")
+        if sw <= 0:
+            raise ValueError(f"DrawingPad stroke {i} width must be positive")
+        for j, pt in enumerate(points):
+            _x = float(pt["x"])
+            _y = float(pt["y"])
+            if _x != _x or _y != _y:
+                raise ValueError(f"DrawingPad stroke {i} point {j} has NaN")
+    image_base64 = payload["image_base64"] if "image_base64" in payload else None
+    return {
+        "width": width,
+        "height": height,
+        "strokes": strokes,
+        "image_base64": image_base64,
+    }
 
 
 def _block_text(block: dict) -> str:
@@ -78,6 +146,8 @@ def _block_text(block: dict) -> str:
         return content["Latex"]["formula"]
     if "Mermaid" in content:
         return content["Mermaid"]["diagram"]
+    if "DrawingPad" in content:
+        return _drawing_pad_summary_text(content["DrawingPad"])
     return ""
 
 
@@ -107,6 +177,7 @@ def _content_for_type(
     language: str | None = None,
     checked: bool = False,
     callout_type: str = "info",
+    drawing: dict | None = None,
 ) -> dict:
     if block_type not in AGENT_BLOCK_TYPES:
         raise ValueError(
@@ -126,6 +197,8 @@ def _content_for_type(
         return {"Mermaid": {"diagram": text}}
     if block_type == "Divider":
         return "Divider"
+    if block_type == "DrawingPad":
+        return {"DrawingPad": _parse_drawing_pad_payload(text, drawing)}
     raise ValueError(f"Unsupported block_type {block_type!r}")
 
 
@@ -136,6 +209,7 @@ def make_block(
     language: str | None = None,
     checked: bool = False,
     callout_type: str = "info",
+    drawing: dict | None = None,
     block_id: str | None = None,
 ) -> dict:
     return {
@@ -147,6 +221,7 @@ def make_block(
             language=language,
             checked=checked,
             callout_type=callout_type,
+            drawing=drawing,
         ),
         "collapsed": False,
         "metadata": {},
@@ -172,6 +247,12 @@ def _block_summary(index: int, block: dict) -> dict:
         summary["checked"] = bool(content["Checkbox"]["checked"])
     if "Callout" in content:
         summary["callout_type"] = content["Callout"]["callout_type"]
+    if "DrawingPad" in content:
+        pad = content["DrawingPad"]
+        summary["width"] = pad["width"]
+        summary["height"] = pad["height"]
+        summary["stroke_count"] = len(pad["strokes"])
+        summary["has_image"] = bool(pad.get("image_base64"))
     return summary
 
 
@@ -210,6 +291,12 @@ def format_blocks_view(document_id: str) -> str:
             extra = f" checked={row['checked']}"
         elif "callout_type" in row:
             extra = f" callout={row['callout_type']}"
+        elif row["block_type"] == "DrawingPad":
+            extra = (
+                f" {row['width']:g}x{row['height']:g}"
+                f" strokes={row['stroke_count']}"
+                f" image={row['has_image']}"
+            )
         text = row["text"].replace("\n", "\\n")
         lines.append(
             f"{row['index'] + 1:6}\t[{row['block_type']}]{extra}\t{row['id']}\t{text}"
@@ -234,6 +321,7 @@ def insert_block(
     language: str | None = None,
     checked: bool = False,
     callout_type: str = "info",
+    drawing: dict | None = None,
 ) -> dict:
     doc = _load(document_id)
     if doc is None:
@@ -254,6 +342,7 @@ def insert_block(
         language=language,
         checked=checked,
         callout_type=callout_type,
+        drawing=drawing,
     )
     blocks.insert(index, block)
     _save_doc(document_id, doc)
@@ -269,6 +358,7 @@ def update_block(
     language: str | None = None,
     checked: bool | None = None,
     callout_type: str | None = None,
+    drawing: dict | None = None,
 ) -> dict:
     doc = _load(document_id)
     if doc is None:
@@ -283,9 +373,7 @@ def update_block(
     if block is None or index is None:
         raise KeyError(f"Block {block_id} not found")
     current_type = block["block_type"]
-    current_text = _block_text(block)
     new_type = block_type or current_type
-    new_text = current_text if text is None else text
     if "Code" in block["content"]:
         current_lang = block["content"]["Code"]["language"]
     else:
@@ -298,6 +386,22 @@ def update_block(
         current_callout = block["content"]["Callout"]["callout_type"]
     else:
         current_callout = "info"
+    if new_type == "DrawingPad":
+        if drawing is None and text is None and "DrawingPad" in block["content"]:
+            # Keep existing pad when neither drawing nor text is supplied.
+            pad = block["content"]["DrawingPad"]
+            drawing = {
+                "width": pad["width"],
+                "height": pad["height"],
+                "strokes": pad["strokes"],
+                "image_base64": pad.get("image_base64"),
+            }
+            new_text = ""
+        else:
+            new_text = "" if text is None else text
+    else:
+        current_text = _block_text(block)
+        new_text = current_text if text is None else text
     block["block_type"] = new_type
     block["content"] = _content_for_type(
         new_type,
@@ -305,6 +409,7 @@ def update_block(
         language=current_lang if language is None else language,
         checked=current_checked if checked is None else checked,
         callout_type=current_callout if callout_type is None else callout_type,
+        drawing=drawing,
     )
     _save_doc(document_id, doc)
     return _block_summary(index, block)

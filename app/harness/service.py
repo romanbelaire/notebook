@@ -447,6 +447,7 @@ def notepad_block_insert(
     language: str | None = None,
     checked: bool = False,
     callout_type: str = "info",
+    drawing: dict | None = None,
 ) -> dict:
     from app.harness.notepad_text import insert_block
 
@@ -460,6 +461,7 @@ def notepad_block_insert(
         language=language,
         checked=checked,
         callout_type=callout_type,
+        drawing=drawing,
     )
     gid = graph_id or active_graph_id()
     if gid:
@@ -476,6 +478,7 @@ def notepad_block_update(
     language: str | None = None,
     checked: bool | None = None,
     callout_type: str | None = None,
+    drawing: dict | None = None,
 ) -> dict:
     from app.harness.notepad_text import update_block
 
@@ -488,6 +491,7 @@ def notepad_block_update(
         language=language,
         checked=checked,
         callout_type=callout_type,
+        drawing=drawing,
     )
     gid = graph_id or active_graph_id()
     if gid:

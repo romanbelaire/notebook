@@ -2,7 +2,7 @@ use glam::{Vec2, Vec4};
 use crate::stylus::{StylusEditor, Block, BlockType, BlockContent};
 use crate::stylus::formatting::TextFormat;
 use crate::gfx::renderer::Renderer;
-use crate::gfx::types::{Quad, Vertex};
+use crate::gfx::types::{segment_to_vertices, Quad, Vertex};
 use crate::ui::components::Renderable;
 use crate::ui::core::Rect;
 use crate::ui::style;
@@ -84,6 +84,7 @@ impl StylusRenderer {
             }
             BlockContent::Divider => 20.0,
             BlockContent::Image { height, .. } => height.unwrap_or(200.0),
+            BlockContent::DrawingPad { height, .. } => (*height).max(80.0),
             _ => 40.0,  // Default height for other block types
         }
     }
@@ -457,6 +458,100 @@ impl StylusRenderer {
                 renderer.validate_component(&image_text_id, None, "StylusImageText");
                 image_text.render(renderer, app, &mut Vec::new(), None);
                 renderer.pop_parent();
+            }
+            BlockContent::DrawingPad {
+                width,
+                height,
+                strokes,
+                image_base64,
+            } => {
+                let pad_w = width.max(1.0).min((editor.size.x - 40.0).max(1.0));
+                let pad_h = height.max(80.0);
+                let secondary = style::text::SECONDARY();
+                let rim = Quad {
+                    position,
+                    size: Vec2::new(pad_w, pad_h),
+                    color: Vec4::new(secondary.x, secondary.y, secondary.z, 1.5),
+                    corner_radius: style::corner_radius::SMALL,
+                    bubble_effect: false,
+                    slider_effect: false,
+                };
+                vertices.extend_from_slice(&rim.to_vertices());
+                let pad_bg = Quad {
+                    position: position + Vec2::new(1.5, 1.5),
+                    size: Vec2::new((pad_w - 3.0).max(1.0), (pad_h - 3.0).max(1.0)),
+                    color: if is_focused {
+                        style::bg::INPUT_FOCUSED()
+                    } else {
+                        style::bg::INPUT()
+                    },
+                    corner_radius: style::corner_radius::SMALL,
+                    bubble_effect: false,
+                    slider_effect: false,
+                };
+                vertices.extend_from_slice(&pad_bg.to_vertices());
+
+                let scale_x = pad_w / width.max(1.0);
+                let scale_y = pad_h / height.max(1.0);
+                for stroke in strokes {
+                    if stroke.points.is_empty() {
+                        continue;
+                    }
+                    let color = Vec4::new(
+                        stroke.color[0],
+                        stroke.color[1],
+                        stroke.color[2],
+                        stroke.color[3],
+                    );
+                    let thickness = (stroke.width * scale_x.min(scale_y)).max(1.0);
+                    if stroke.points.len() == 1 {
+                        let p = &stroke.points[0];
+                        let screen = Vec2::new(
+                            position.x + p.x * scale_x,
+                            position.y + p.y * scale_y,
+                        );
+                        let dot = Quad {
+                            position: screen - Vec2::splat(thickness * 0.5),
+                            size: Vec2::splat(thickness),
+                            color,
+                            corner_radius: thickness * 0.5,
+                            bubble_effect: false,
+                            slider_effect: false,
+                        };
+                        vertices.extend_from_slice(&dot.to_vertices());
+                        continue;
+                    }
+                    for pair in stroke.points.windows(2) {
+                        let a = Vec2::new(
+                            position.x + pair[0].x * scale_x,
+                            position.y + pair[0].y * scale_y,
+                        );
+                        let b = Vec2::new(
+                            position.x + pair[1].x * scale_x,
+                            position.y + pair[1].y * scale_y,
+                        );
+                        segment_to_vertices(a, b, thickness, color, vertices);
+                    }
+                }
+
+                if strokes.is_empty() {
+                    let hint = if image_base64.as_ref().map(|s| !s.is_empty()).unwrap_or(false) {
+                        "[DrawingPad — raster attached; draw to add strokes]"
+                    } else {
+                        "[DrawingPad — drag to draw · Backspace undoes stroke]"
+                    };
+                    let hint_rect = Rect::new(position.x + 8.0, position.y + 8.0, pad_w - 16.0, 20.0);
+                    let mut hint_text = crate::ui::text::Text::new_for_render(hint)
+                        .with_font_size(style::font_size::SMALL)
+                        .with_color(style::text::SECONDARY())
+                        .with_alignment(crate::ui::text::TextAlignment::Left);
+                    hint_text.update_layout(hint_rect, None, None);
+                    let hint_id = format!("stylus_drawingpad_hint_{}", block.id);
+                    renderer.push_parent(hint_id.clone());
+                    renderer.validate_component(&hint_id, None, "StylusDrawingPadHint");
+                    hint_text.render(renderer, app, &mut Vec::new(), None);
+                    renderer.pop_parent();
+                }
             }
             _ => {
                 // Render placeholder for other block types using Text component
