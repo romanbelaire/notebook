@@ -6,7 +6,7 @@ pub mod formatting;
 pub mod commands;
 pub mod renderer;
 
-pub use block::{Block, BlockType, BlockContent};
+pub use block::{Block, BlockType, BlockContent, DrawingPoint, DrawingStroke};
 pub use document::Document;
 pub use editor::StylusEditor;
 pub use cursor::{Cursor, Selection};

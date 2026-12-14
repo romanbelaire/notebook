@@ -17,12 +17,17 @@ from app.constellar.compiler import compile
 from app.constellar.models import ActiveState, ConversationGraph, Shard
 from app.constellar.storage import append_snapshot, load_graph, save_graph
 from app.constellar.tokens import count_tokens
-from app.harness.context_builder import RagNode, ToolSpec, build_context_pack
+from app.harness.context_builder import (
+    RagNode,
+    ToolSpec,
+    build_context_pack,
+    catalog_from_claude_fetch_tools,
+)
 from app.harness.critic import get_critic, heuristic_shortlist
 from app.harness.event_log import get_event_log
 from app.harness.schema import PolicyMeta
+from app.harness.tool_create import get_tool_registry
 from app.metadata_db import get_chunk_texts_for_paper, get_connection
-from app.tools.schemas import CLAUDE_FETCH_TOOLS
 
 _harness_log = logging.getLogger("harness.send")
 
@@ -194,9 +199,11 @@ def send(
     step_id = uuid.uuid4().hex
     elog = get_event_log()
     _boot_critic = get_critic()
+    tool_registry = get_tool_registry()
     policy = PolicyMeta(
         critic_ckpt=_boot_critic.checkpoint_path,
         heuristic=_boot_critic.cold_start,
+        allowlist_rev=tool_registry.allowlist_rev,
     )
 
     graph, state = load_graph(graph_id)
@@ -281,8 +288,12 @@ def send(
             policy=policy,
         )
 
-    # Soft critic rank of packing variants (path / retrieval / mentions). Low-risk:
-    # does not strip packed context; logs scores + which variant ranks top.
+    # Soft critic rank of packing variants (path / retrieval / mentions / packable tools).
+    # Packable tools = allowlist builtins ∪ sandbox-registered customs only.
+    packable_schemas = tool_registry.packable_schemas()
+    packable_names = [t["name"] for t in packable_schemas]
+    tool_registry.assert_packable(packable_names)
+
     ranked_pack: dict[str, Any] | None = None
     top_tools: list[str] = []
     if harness_rank:
@@ -291,6 +302,7 @@ def send(
             n_retrieved=len(contexts),
             mention_kinds=mention_kinds,
             leaf_id=current_leaf_id,
+            available_tools=packable_names,
         )
         for cand in candidates:
             elog.emit(
@@ -336,11 +348,13 @@ def send(
         )
 
     # Context builder: pluggable pack pipeline (ledger + strategies) before complete_messages.
-    catalog_by_name = {t["name"]: t for t in CLAUDE_FETCH_TOOLS}
+    # Never pack non-allowlisted tools — assert then build catalog from registry only (#11).
+    tool_registry.assert_packable(top_tools)
+    catalog_by_name = {t["name"]: t for t in packable_schemas}
     tools_selected: list[ToolSpec] = []
     for name in top_tools:
         if name not in catalog_by_name:
-            raise ValueError(f"critic selected unknown tool {name!r} not in catalog")
+            raise ValueError(f"critic selected unknown tool {name!r} not in packable catalog")
         tools_selected.append(ToolSpec(tool_id=name, schema=catalog_by_name[name]))
     if provider not in ("local", "openai"):
         raise ValueError(f"Unknown provider: {provider}")
@@ -350,6 +364,7 @@ def send(
         provider=provider,
         model_id=model_id,
         tools_selected=tools_selected,
+        tools_catalog=catalog_from_claude_fetch_tools(packable_schemas),
         mention_blocks=mention_blocks,
         rag_nodes=rag_nodes,
         pipeline_name="default",

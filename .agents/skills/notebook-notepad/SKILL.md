@@ -80,7 +80,10 @@ When the UI mode button shows **Suggesting**, default to `notepad_suggest` and
 
 Agent-writable Stylus types: `Paragraph`, `Heading1`–`Heading5`, `Quote`,
 `List`, `NumberedList`, `Code` (optional `language`), `Checkbox` (optional
-`checked`), `Callout` (optional `callout_type`), `Latex`, `Mermaid`, `Divider`.
+`checked`), `Callout` (optional `callout_type`), `Latex`, `Mermaid`, `Divider`,
+`DrawingPad` (optional `drawing={width,height,strokes,image_base64}` or the
+same object as `text` JSON). Strokes use pad-local `{x,y}` points, RGBA
+`color`, and `width`. Empty insert creates a blank pad the user can draw on.
 
 Place inserts with 0-based `index` or `after_id`.
 

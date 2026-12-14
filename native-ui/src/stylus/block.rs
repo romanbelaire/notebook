@@ -1,6 +1,32 @@
 use serde::{Serialize, Deserialize};
 use crate::stylus::formatting::FormatSpan;
 
+/// One point in a drawing stroke, in pad-local coordinates.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DrawingPoint {
+    pub x: f32,
+    pub y: f32,
+}
+
+/// A freehand stroke on a DrawingPad.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DrawingStroke {
+    pub points: Vec<DrawingPoint>,
+    /// RGBA 0..1
+    pub color: [f32; 4],
+    pub width: f32,
+}
+
+impl DrawingStroke {
+    pub fn new(color: [f32; 4], width: f32) -> Self {
+        Self {
+            points: Vec::new(),
+            color,
+            width,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum BlockType {
     Paragraph,
@@ -21,7 +47,9 @@ pub enum BlockType {
     Latex,
     Mermaid,
     Chart,
-    Canvas,
+    /// Freehand drawing canvas (replaces unused Canvas stub).
+    #[serde(alias = "Canvas")]
+    DrawingPad,
     Video,
     Callout,
     Accordion,
@@ -50,7 +78,13 @@ impl BlockType {
             "latex-element" | "latex" => Some(BlockType::Latex),
             "mermaid-element" | "mermaid" => Some(BlockType::Mermaid),
             "chart-element" | "chart" => Some(BlockType::Chart),
-            "canvas-element" | "canvas" => Some(BlockType::Canvas),
+            "drawingpad-element"
+            | "drawing-pad-element"
+            | "drawingpad"
+            | "drawing-pad"
+            | "drawing"
+            | "canvas-element"
+            | "canvas" => Some(BlockType::DrawingPad),
             "video-element" | "video" => Some(BlockType::Video),
             "callout-element" | "callout" => Some(BlockType::Callout),
             "accordion-element" | "accordion" => Some(BlockType::Accordion),
@@ -80,7 +114,7 @@ impl BlockType {
             BlockType::Latex => "latex-element",
             BlockType::Mermaid => "mermaid-element",
             BlockType::Chart => "chart-element",
-            BlockType::Canvas => "canvas-element",
+            BlockType::DrawingPad => "drawingpad-element",
             BlockType::Video => "video-element",
             BlockType::Callout => "callout-element",
             BlockType::Accordion => "accordion-element",
@@ -109,7 +143,7 @@ impl BlockType {
             BlockType::Latex => "",
             BlockType::Mermaid => "",
             BlockType::Chart => "",
-            BlockType::Canvas => "",
+            BlockType::DrawingPad => "",
             BlockType::Video => "",
             BlockType::Callout => "",
             BlockType::Accordion => "",
@@ -192,8 +226,14 @@ pub enum BlockContent {
     Database {
         schema: serde_json::Value,
     },
-    Canvas {
-        data: serde_json::Value,
+    /// Freehand pad. Strokes are the editable source of truth; optional raster snapshot.
+    #[serde(alias = "Canvas")]
+    DrawingPad {
+        width: f32,
+        height: f32,
+        strokes: Vec<DrawingStroke>,
+        #[serde(default)]
+        image_base64: Option<String>,
     },
 }
 
@@ -297,8 +337,11 @@ impl Block {
             BlockType::Database => BlockContent::Database {
                 schema: serde_json::json!({}),
             },
-            BlockType::Canvas => BlockContent::Canvas {
-                data: serde_json::json!({}),
+            BlockType::DrawingPad => BlockContent::DrawingPad {
+                width: 640.0,
+                height: 240.0,
+                strokes: Vec::new(),
+                image_base64: None,
             },
         };
 
@@ -328,7 +371,11 @@ impl Block {
             BlockContent::Columns { columns } => columns.is_empty() || columns.iter().all(|c| c.is_empty()),
             BlockContent::Database { .. } => false,
             BlockContent::Chart { .. } => false,
-            BlockContent::Canvas { .. } => false,
+            BlockContent::DrawingPad {
+                strokes,
+                image_base64,
+                ..
+            } => strokes.is_empty() && image_base64.as_ref().map(|s| s.is_empty()).unwrap_or(true),
         }
     }
 }
