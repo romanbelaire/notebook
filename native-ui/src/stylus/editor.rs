@@ -1,8 +1,13 @@
 use glam::Vec2;
-use crate::stylus::block::{Block, BlockType, BlockContent};
+use crate::stylus::block::{Block, BlockType, BlockContent, DrawingPoint, DrawingStroke};
 use crate::stylus::{Document, Cursor, Selection, SlashCommand};
 use crate::stylus::formatting::{TextFormat, FormatSpan};
 use crate::ui::text_editor::TextEditor;
+
+const DRAWING_PAD_PADDING: f32 = 20.0; // Must match StylusRenderer::PADDING
+const DRAWING_MIN_POINT_DIST: f32 = 1.5;
+const DEFAULT_STROKE_WIDTH: f32 = 2.5;
+const DEFAULT_STROKE_COLOR: [f32; 4] = [0.92, 0.90, 0.82, 1.0];
 
 pub struct StylusEditor {
     pub document: Document,
@@ -28,6 +33,9 @@ pub struct StylusEditor {
     pub drag_start_index: Option<usize>,  // Original index of dragged block
     /// Term to highlight (all occurrences) in the notepad; set from selection on mouse up, cleared when selection empty.
     pub highlight_term: Option<String>,
+    /// True while the user is drawing on a DrawingPad block.
+    pub is_drawing: bool,
+    pub drawing_block_id: Option<String>,
 }
 
 impl StylusEditor {
@@ -58,6 +66,8 @@ impl StylusEditor {
             drag_start_pos: None,
             drag_start_index: None,
             highlight_term: None,
+            is_drawing: false,
+            drawing_block_id: None,
         };
         editor.focus_block(&first_block_id);
         editor
@@ -784,29 +794,33 @@ impl StylusEditor {
         self.cursor_blink_time < 0.5
     }
     
-    /// Handle mouse down - start text selection
+    /// Handle mouse down - start text selection or DrawingPad stroke
     pub fn on_mouse_down(&mut self, pos: Vec2, click_count: u32) {
-        if self.contains(pos) {
-            self.is_selecting = true;
-            self.selection_start_pos = Some(pos);
-            // Clear existing selection
-            self.selection = None;
-            // Set cursor position based on click
-            self.set_cursor_from_position(pos);
-            
-            // Handle double/triple click for word/line selection
-            match click_count {
-                2 => {
-                    // Double click: select word at cursor
-                    self.select_word_at_cursor();
-                }
-                3 => {
-                    // Triple click: select line (entire block text)
-                    self.select_line_at_cursor();
-                }
-                _ => {
-                    // Single click: just position cursor
-                }
+        if !self.contains(pos) {
+            return;
+        }
+        if self.begin_drawing_at(pos) {
+            return;
+        }
+        self.is_selecting = true;
+        self.selection_start_pos = Some(pos);
+        // Clear existing selection
+        self.selection = None;
+        // Set cursor position based on click
+        self.set_cursor_from_position(pos);
+
+        // Handle double/triple click for word/line selection
+        match click_count {
+            2 => {
+                // Double click: select word at cursor
+                self.select_word_at_cursor();
+            }
+            3 => {
+                // Triple click: select line (entire block text)
+                self.select_line_at_cursor();
+            }
+            _ => {
+                // Single click: just position cursor
             }
         }
     }
@@ -1155,8 +1169,12 @@ impl StylusEditor {
         }
     }
     
-    /// Handle mouse move - update selection or block drag
+    /// Handle mouse move - update selection, block drag, or DrawingPad stroke
     pub fn on_mouse_move(&mut self, pos: Vec2) {
+        if self.is_drawing {
+            self.continue_drawing_at(pos);
+            return;
+        }
         // Handle block dragging
         if let Some(ref dragging_id) = self.dragging_block_id {
             // Calculate which index to move the block to
@@ -1210,8 +1228,11 @@ impl StylusEditor {
         }
     }
     
-    /// Handle mouse up - end text selection or block drag
+    /// Handle mouse up - end text selection, block drag, or DrawingPad stroke
     pub fn on_mouse_up(&mut self, _pos: Vec2) {
+        if self.is_drawing {
+            self.end_drawing();
+        }
         // End block dragging
         if self.dragging_block_id.is_some() {
             self.dragging_block_id = None;
@@ -1225,6 +1246,191 @@ impl StylusEditor {
         // End text selection
         self.is_selecting = false;
         self.selection_start_pos = None;
+    }
+
+    /// Screen rect + content size for a DrawingPad block, or None if not under `pos`.
+    fn drawing_pad_hit(&self, pos: Vec2) -> Option<(String, Vec2, f32, f32, f32, f32)> {
+        let mut y_offset = self.position.y + DRAWING_PAD_PADDING - self.scroll_offset;
+        let block_spacing = 8.0;
+        for block in &self.document.blocks {
+            let block_height = crate::stylus::renderer::StylusRenderer::get_block_height_static(
+                block,
+                self.size.x - DRAWING_PAD_PADDING * 2.0,
+            );
+            let block_origin = Vec2::new(self.position.x + DRAWING_PAD_PADDING, y_offset);
+            if pos.y >= y_offset && pos.y < y_offset + block_height {
+                if let BlockContent::DrawingPad { width, height, .. } = &block.content {
+                    let pad_w = width.max(1.0).min((self.size.x - 40.0).max(1.0));
+                    let pad_h = height.max(80.0);
+                    if pos.x >= block_origin.x
+                        && pos.x <= block_origin.x + pad_w
+                        && pos.y >= block_origin.y
+                        && pos.y <= block_origin.y + pad_h
+                    {
+                        return Some((
+                            block.id.clone(),
+                            block_origin,
+                            *width,
+                            *height,
+                            pad_w,
+                            pad_h,
+                        ));
+                    }
+                }
+                return None;
+            }
+            y_offset += block_height + block_spacing;
+        }
+        None
+    }
+
+    fn screen_to_pad_local(
+        origin: Vec2,
+        content_w: f32,
+        content_h: f32,
+        pad_w: f32,
+        pad_h: f32,
+        pos: Vec2,
+    ) -> DrawingPoint {
+        let scale_x = pad_w / content_w.max(1.0);
+        let scale_y = pad_h / content_h.max(1.0);
+        let local_x = ((pos.x - origin.x) / scale_x).clamp(0.0, content_w);
+        let local_y = ((pos.y - origin.y) / scale_y).clamp(0.0, content_h);
+        DrawingPoint {
+            x: local_x,
+            y: local_y,
+        }
+    }
+
+    fn begin_drawing_at(&mut self, pos: Vec2) -> bool {
+        let Some((block_id, origin, content_w, content_h, pad_w, pad_h)) =
+            self.drawing_pad_hit(pos)
+        else {
+            return false;
+        };
+        let point = Self::screen_to_pad_local(origin, content_w, content_h, pad_w, pad_h, pos);
+        self.focus_block(&block_id);
+        self.is_selecting = false;
+        self.selection = None;
+        self.is_drawing = true;
+        self.drawing_block_id = Some(block_id.clone());
+        {
+            let block = self
+                .document
+                .get_block_mut(&block_id)
+                .expect("DrawingPad block must exist after hit test");
+            match &mut block.content {
+                BlockContent::DrawingPad { strokes, .. } => {
+                    let mut stroke = DrawingStroke::new(DEFAULT_STROKE_COLOR, DEFAULT_STROKE_WIDTH);
+                    stroke.points.push(point);
+                    strokes.push(stroke);
+                }
+                other => {
+                    panic!(
+                        "DrawingPad hit resolved to non-DrawingPad content: {:?}",
+                        std::mem::discriminant(other)
+                    );
+                }
+            }
+        }
+        self.mark_changed();
+        true
+    }
+
+    fn continue_drawing_at(&mut self, pos: Vec2) {
+        let Some(block_id) = self.drawing_block_id.clone() else {
+            return;
+        };
+        let Some((_id, origin, content_w, content_h, pad_w, pad_h)) = self.drawing_pad_hit_for_id(&block_id)
+        else {
+            return;
+        };
+        let point = Self::screen_to_pad_local(origin, content_w, content_h, pad_w, pad_h, pos);
+        let appended = {
+            let block = self
+                .document
+                .get_block_mut(&block_id)
+                .expect("active drawing block must exist");
+            match &mut block.content {
+                BlockContent::DrawingPad { strokes, .. } => {
+                    let stroke = strokes
+                        .last_mut()
+                        .expect("drawing stroke must exist while is_drawing");
+                    if let Some(last) = stroke.points.last() {
+                        let dx = point.x - last.x;
+                        let dy = point.y - last.y;
+                        if (dx * dx + dy * dy).sqrt() < DRAWING_MIN_POINT_DIST {
+                            false
+                        } else {
+                            stroke.points.push(point);
+                            true
+                        }
+                    } else {
+                        stroke.points.push(point);
+                        true
+                    }
+                }
+                other => {
+                    panic!(
+                        "continue_drawing on non-DrawingPad: {:?}",
+                        std::mem::discriminant(other)
+                    );
+                }
+            }
+        };
+        if appended {
+            self.mark_changed();
+        }
+    }
+
+    fn drawing_pad_hit_for_id(
+        &self,
+        block_id: &str,
+    ) -> Option<(String, Vec2, f32, f32, f32, f32)> {
+        let mut y_offset = self.position.y + DRAWING_PAD_PADDING - self.scroll_offset;
+        let block_spacing = 8.0;
+        for block in &self.document.blocks {
+            let block_height = crate::stylus::renderer::StylusRenderer::get_block_height_static(
+                block,
+                self.size.x - DRAWING_PAD_PADDING * 2.0,
+            );
+            if block.id == block_id {
+                if let BlockContent::DrawingPad { width, height, .. } = &block.content {
+                    let origin = Vec2::new(self.position.x + DRAWING_PAD_PADDING, y_offset);
+                    let pad_w = width.max(1.0).min((self.size.x - 40.0).max(1.0));
+                    let pad_h = height.max(80.0);
+                    return Some((block.id.clone(), origin, *width, *height, pad_w, pad_h));
+                }
+                return None;
+            }
+            y_offset += block_height + block_spacing;
+        }
+        None
+    }
+
+    fn end_drawing(&mut self) {
+        self.is_drawing = false;
+        self.drawing_block_id = None;
+    }
+
+    /// Remove the last stroke from the focused DrawingPad. Returns true if a stroke was removed.
+    pub fn undo_drawing_stroke(&mut self) -> bool {
+        let Some(block_id) = self.focused_block_id.clone() else {
+            return false;
+        };
+        let popped = {
+            let Some(block) = self.document.get_block_mut(&block_id) else {
+                return false;
+            };
+            match &mut block.content {
+                BlockContent::DrawingPad { strokes, .. } => strokes.pop().is_some(),
+                _ => false,
+            }
+        };
+        if popped {
+            self.mark_changed();
+        }
+        popped
     }
     
     /// Set cursor position from screen coordinates
@@ -1306,6 +1512,9 @@ impl TextEditor for StylusEditor {
     }
     
     fn on_backspace(&mut self) {
+        if self.undo_drawing_stroke() {
+            return;
+        }
         // If there's a selection, delete it first
         if let Some(ref selection) = self.selection {
             if let Some(ref cursor) = self.cursor {

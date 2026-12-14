@@ -4139,8 +4139,11 @@ impl App {
         let mut notepad_drag_visual = false;
         if let Some(ref mut notepad) = self.notepad_window {
             if self.ui_state.active_tab == Tab::Notepad {
-                // Handle if selecting text or dragging a block
-                if notepad.editor.is_selecting || notepad.editor.dragging_block_id.is_some() {
+                // Handle if selecting text, dragging a block, or drawing on a DrawingPad
+                if notepad.editor.is_selecting
+                    || notepad.editor.dragging_block_id.is_some()
+                    || notepad.editor.is_drawing
+                {
                     // Use TextEditor trait for consistency
                     use crate::ui::TextEditor;
                     TextEditor::on_mouse_move(&mut notepad.editor, self.mouse_pos);

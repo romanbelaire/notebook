@@ -272,7 +272,7 @@ _TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "notepad_block_insert",
-        "description": "Insert a typed Stylus block. Types: Paragraph, Heading1-Heading5, Quote, List, NumberedList, Code, Checkbox, Callout, Latex, Mermaid, Divider. Place with index (0-based) or after_id.",
+        "description": "Insert a typed Stylus block. Types: Paragraph, Heading1-Heading5, Quote, List, NumberedList, Code, Checkbox, Callout, Latex, Mermaid, Divider, DrawingPad. Place with index (0-based) or after_id. DrawingPad accepts optional drawing={width,height,strokes,image_base64} (or text JSON of the same).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -284,6 +284,7 @@ _TOOLS: list[dict[str, Any]] = [
                 "language": {"type": "string"},
                 "checked": {"type": "boolean"},
                 "callout_type": {"type": "string"},
+                "drawing": {"type": "object"},
                 "graph_id": {"type": "string"},
             },
             "required": ["block_type"],
@@ -291,7 +292,7 @@ _TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "notepad_block_update",
-        "description": "Change a block's type and/or text (and Code language / Checkbox checked / Callout callout_type).",
+        "description": "Change a block's type and/or text (and Code language / Checkbox checked / Callout callout_type / DrawingPad drawing).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -302,6 +303,7 @@ _TOOLS: list[dict[str, Any]] = [
                 "language": {"type": "string"},
                 "checked": {"type": "boolean"},
                 "callout_type": {"type": "string"},
+                "drawing": {"type": "object"},
                 "graph_id": {"type": "string"},
             },
             "required": ["block_id"],
@@ -629,6 +631,7 @@ def call_tool(name: str, arguments: dict[str, Any]) -> str:
                 language=arguments.get("language"),
                 checked=bool(arguments.get("checked") or False),
                 callout_type=arguments.get("callout_type") or "info",
+                drawing=arguments.get("drawing"),
             )
         )
     if name == "notepad_block_update":
@@ -642,6 +645,7 @@ def call_tool(name: str, arguments: dict[str, Any]) -> str:
                 language=arguments.get("language"),
                 checked=arguments.get("checked"),
                 callout_type=arguments.get("callout_type"),
+                drawing=arguments.get("drawing"),
             )
         )
     if name == "notepad_block_delete":

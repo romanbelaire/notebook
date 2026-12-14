@@ -148,6 +148,7 @@ class NotepadBlockInsertRequest(BaseModel):
     language: Optional[str] = None
     checked: bool = False
     callout_type: str = "info"
+    drawing: Optional[dict] = None
     graph_id: Optional[str] = None
 
 
@@ -159,6 +160,7 @@ class NotepadBlockUpdateRequest(BaseModel):
     language: Optional[str] = None
     checked: Optional[bool] = None
     callout_type: Optional[str] = None
+    drawing: Optional[dict] = None
     graph_id: Optional[str] = None
 
 
@@ -618,6 +620,7 @@ def register_harness_routes(app) -> None:
                 language=payload.language,
                 checked=payload.checked,
                 callout_type=payload.callout_type,
+                drawing=payload.drawing,
             )
         except (KeyError, ValueError) as exc:
             raise _http(exc) from exc
@@ -634,6 +637,7 @@ def register_harness_routes(app) -> None:
                 language=payload.language,
                 checked=payload.checked,
                 callout_type=payload.callout_type,
+                drawing=payload.drawing,
             )
         except (KeyError, ValueError) as exc:
             raise _http(exc) from exc
