@@ -8,6 +8,7 @@ Ephemeral subagent trajectories (DAG fork/merge, no lasting session):
 ``app.harness.subagents``.
 Context builder (budget ledger, live vs deferred tools) sits on constellar.send
 after critic rank and before complete_messages.
+Tool creation: allowlist + sandbox → register (``app.harness.tool_create``).
 
 Hosted by Constellar send + rag_server; native-ui posts task marks.
 Train offline (CPU-only): `python -m app.harness.train`
@@ -39,8 +40,15 @@ from app.harness.schema import (
     PolicyMeta,
     make_event,
 )
+from app.harness.tool_create import (
+    ALLOWLIST_REV,
+    ToolProposal,
+    ToolRegistry,
+    get_tool_registry,
+)
 
 __all__ = [
+    "ALLOWLIST_REV",
     "BUILDER_REV",
     "DEFAULT_CHECKPOINT_PATH",
     "EVENT_TYPES",
@@ -54,12 +62,15 @@ __all__ = [
     "PackPlan",
     "PolicyMeta",
     "TaskMarkStore",
+    "ToolProposal",
+    "ToolRegistry",
     "ToolSetCandidate",
     "ToolSpec",
     "build_context_pack",
     "get_critic",
     "get_event_log",
     "get_task_mark_store",
+    "get_tool_registry",
     "heuristic_shortlist",
     "make_event",
     "reload_critic",

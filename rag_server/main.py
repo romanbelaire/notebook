@@ -543,6 +543,18 @@ class HarnessTaskStopRequest(BaseModel):
     session_id: Optional[str] = None
 
 
+class HarnessToolCreateRequest(BaseModel):
+    """LLM (or operator) proposes a tool: allowlist → sandbox → register."""
+
+    name: str
+    description: str
+    input_schema: dict
+    source: str
+    session_id: str
+    step_id: Optional[str] = None
+    probe_input: Optional[dict] = None
+
+
 # ---------------------------------------------------------------------------
 # Routes – ordered roughly by frequency of expected access.
 # ---------------------------------------------------------------------------
@@ -1085,6 +1097,60 @@ def harness_events(session_id: str, limit: int = 500):
     if limit < 1:
         raise HTTPException(status_code=400, detail="limit must be >= 1")
     return {"events": get_event_log().list_for_session(session_id, limit=limit)}
+
+
+@app.post("/harness/tool/create")
+def harness_tool_create(payload: HarnessToolCreateRequest):
+    """Propose tool → allowlist → sandbox → register. Rejections still logged."""
+    from app.harness.tool_create import ToolProposal, get_tool_registry
+
+    registry = get_tool_registry()
+    proposal = ToolProposal(
+        name=payload.name,
+        description=payload.description,
+        input_schema=payload.input_schema,
+        source=payload.source,
+        session_id=payload.session_id,
+        step_id=payload.step_id,
+        probe_input=payload.probe_input,
+    )
+    try:
+        outcome = registry.propose(proposal)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return outcome.to_dict()
+
+
+@app.get("/harness/tool/allowlist")
+def harness_tool_allowlist():
+    """Create/pack allowlist revision + packable tool names."""
+    from app.harness.tool_create import (
+        ALLOWLIST_REV,
+        CREATE_NAME_ALLOWLIST,
+        CREATE_NAME_PREFIXES,
+        get_tool_registry,
+    )
+
+    registry = get_tool_registry()
+    return {
+        "allowlist_rev": ALLOWLIST_REV,
+        "create_name_prefixes": list(CREATE_NAME_PREFIXES),
+        "create_name_allowlist": sorted(CREATE_NAME_ALLOWLIST),
+        "packable_names": registry.packable_names(),
+        "registered_custom": sorted(registry.registered_names()),
+    }
+
+
+@app.get("/harness/tool/registry")
+def harness_tool_registry():
+    """Registered custom tools (sandbox-passed). Builtins live in CLAUDE_FETCH_TOOLS."""
+    from app.harness.tool_create import get_tool_registry
+
+    registry = get_tool_registry()
+    return {
+        "allowlist_rev": registry.allowlist_rev,
+        "tools": [t.to_dict() for t in registry.list_registered()],
+    }
 
 
 # ---------------------------------------------------------------------------

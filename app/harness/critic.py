@@ -361,12 +361,15 @@ def heuristic_shortlist(
     n_retrieved: int,
     mention_kinds: list[str],
     leaf_id: str,
+    available_tools: list[str] | None = None,
 ) -> list[ToolSetCandidate]:
-    """Soft cold-start candidates: path ∪ pool/retrieval ∪ @mentions variants.
+    """Soft cold-start candidates: path ∪ pool/retrieval ∪ @mentions ∪ packable tools.
 
-    Not a hard gate — all candidates are scored and logged; pack takes the top.
+    ``available_tools`` must already be allowlist/registry filtered — never pass
+    non-packable names. Not a hard gate — all candidates are scored and logged.
     """
     base_keys = list(compiled_shard_ids)
+    tools = list(available_tools) if available_tools else []
     candidates: list[ToolSetCandidate] = [
         ToolSetCandidate(
             set_id="path_only",
@@ -416,6 +419,20 @@ def heuristic_shortlist(
                     "includes_leaf": leaf_id in compiled_shard_ids,
                     "n_retrieved": n_retrieved,
                     "mention_kinds": mention_kinds,
+                },
+            )
+        )
+    if tools:
+        candidates.append(
+            ToolSetCandidate(
+                set_id="packable_tools",
+                tools=tools,
+                provenance="allowlist+registry",
+                context_keys=base_keys,
+                meta={
+                    "includes_leaf": leaf_id in compiled_shard_ids,
+                    "n_retrieved": n_retrieved,
+                    "n_tools": len(tools),
                 },
             )
         )
